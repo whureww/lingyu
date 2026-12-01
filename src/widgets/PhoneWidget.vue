@@ -219,6 +219,12 @@ onMounted(async () => {
       }
       void refreshTools();
     }),
+    // 国产 ROM 把模拟点击锁在「USB 调试（安全设置）」里，被拒时给中文引导
+    await listen("mirror-inject-denied", () => {
+      mirroring.value = true;
+      castError.value =
+        "手机拒绝了模拟点击：画面能看，但鼠标点击/滑动无效。请在手机「开发者选项 → USB 调试（安全设置）」中允许「模拟点击」，然后停止并重新投屏。";
+    }),
   ];
   void refreshTools();
   void refreshDevices();

@@ -11,6 +11,22 @@ use tauri::{AppHandle, Emitter, Manager};
 /// scrcpy 投屏进程句柄，用于停止
 static MIRROR_CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
 static INSTALLING: AtomicBool = AtomicBool::new(false);
+/// 本次投屏会话是否已提示过「模拟点击被拒」，避免刷屏
+static INJECT_DENIED: AtomicBool = AtomicBool::new(false);
+
+/// 隐藏子进程控制台窗口（scrcpy/adb 自带 DOS 窗口太丑）
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// 给命令统一挂上隐藏控制台标志
+fn silent(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 pub const ADB_DOWNLOAD_URL: &str = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip";
 pub const SCRCPY_DOWNLOAD_URL: &str = "https://github.com/Genymobile/scrcpy/releases/latest";
@@ -72,11 +88,9 @@ fn scrcpy_exe(app: &AppHandle) -> PathBuf {
 }
 
 fn run_capture(exe: &PathBuf, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(exe)
-        .args(args)
+    let out = silent(Command::new(exe).args(args))
         .output()
-        .map_err(|e| format!("工具启动失败（可能未安装或不在 PATH）: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        .map_err(|e| format!("工具启动失败（可能未安装或不在 PATH）: {e}"))?;    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     if stdout.trim().is_empty() {
         Ok(stderr)
@@ -149,12 +163,32 @@ fn scrcpy_window_y(app: &AppHandle) -> i32 {
 pub fn phone_start_mirror(app: AppHandle, serial: String) -> Result<(), String> {
     let exe = scrcpy_exe(&app);
     let y = scrcpy_window_y(&app);
-    let child = Command::new(&exe)
-        .arg("-s")
+    INJECT_DENIED.store(false, Ordering::Relaxed);
+    let mut base = Command::new(&exe);
+    base.arg("-s")
         .arg(&serial)
         .arg(format!("--window-y={y}"))
+        .stderr(std::process::Stdio::piped());
+    // 捕获 stderr：用于检测国产 ROM 的「模拟点击被拒」并给用户中文引导
+    let cmd = silent(&mut base);
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("scrcpy 启动失败（确认已安装）：{e}"))?;
+    if let Some(stderr) = child.stderr.take() {
+        let app2 = app.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let reader = std::io::BufReader::new(stderr);
+            for line in reader.lines().flatten() {
+                if line.contains("INJECT_EVENTS") || line.contains("SecurityException") {
+                    if !INJECT_DENIED.swap(true, Ordering::Relaxed) {
+                        let _ = app2.emit("mirror-inject-denied", ());
+                    }
+                    break;
+                }
+            }
+        });
+    }
     *MIRROR_CHILD.lock().unwrap() = Some(child);
     Ok(())
 }
@@ -177,16 +211,18 @@ pub fn phone_start_camera(app: AppHandle, serial: String, facing: String) -> Res
         "front" => "front",
         _ => "back",
     };
-    let child = Command::new(&exe)
-        .arg("-s")
-        .arg(&serial)
-        .arg("--video-source=camera")
-        .arg(format!("--camera-facing={facing_arg}"))
-        .arg("--no-audio")
-        .arg("--no-control")
-        .arg(format!("--window-y={y}"))
-        .spawn()
-        .map_err(|e| format!("scrcpy 启动失败（需要 2.x 版本）：{e}"))?;
+    let child = silent(
+        Command::new(&exe)
+            .arg("-s")
+            .arg(&serial)
+            .arg("--video-source=camera")
+            .arg(format!("--camera-facing={facing_arg}"))
+            .arg("--no-audio")
+            .arg("--no-control")
+            .arg(format!("--window-y={y}")),
+    )
+    .spawn()
+    .map_err(|e| format!("scrcpy 启动失败（需要 2.x 版本）：{e}"))?;
     *MIRROR_CHILD.lock().unwrap() = Some(child);
     Ok(())
 }

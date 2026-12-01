@@ -35,17 +35,10 @@ function loadHistory(): Msg[] {
 }
 
 const messages = ref<Msg[]>(loadHistory());
-watch(
-  messages,
-  (list) => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-  },
-  { deep: true },
-);
 
-function clearHistory() {
-  messages.value = [GREETING];
-  localStorage.removeItem(STORAGE_KEY);
+/** 显式保存：流式输出期间每个增量都触发 watch 会疯狂写 localStorage，改为关键节点手动保存 */
+function saveHistory() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(messages.value));
 }
 
 const input = ref("");
@@ -55,7 +48,28 @@ const showConfig = ref(false);
 // 注意：字段名必须与 Rust 结构体一致（蛇形），否则保存时会被忽略
 const cfg = ref({ api_base: "", api_key: "", model: "", permission: "safe" });
 const listEl = ref<HTMLElement | null>(null);
+/** 正在流式生成的消息下标：生成期间思考过程块自动展开 */
+const liveIndex = ref(-1);
+
+function clearHistory() {
+  messages.value = [GREETING];
+  localStorage.removeItem(STORAGE_KEY);
+}
+
+// 流式接收：Rust 每解析到一段增量就推一次事件，前端实时拼到正在生成的气泡上
+let liveMsg: Msg | null = null;
 let unlistenStep: UnlistenFn | undefined;
+let unlistenStream: UnlistenFn | undefined;
+let scrollPending = false;
+
+function throttledScroll() {
+  if (scrollPending) return;
+  scrollPending = true;
+  window.setTimeout(() => {
+    scrollPending = false;
+    scrollBottom();
+  }, 200);
+}
 
 onMounted(async () => {
   cfg.value = await invoke("ai_get_config");
@@ -63,9 +77,22 @@ onMounted(async () => {
   unlistenStep = await listen<{ tool: string }>("agent-step", (e) => {
     stepText.value = `正在执行：${e.payload.tool}`;
   });
+  // 流式增量：reasoning = 思考过程，content = 回复正文
+  unlistenStream = await listen<{ kind: string; text: string }>("agent-stream", (e) => {
+    if (!liveMsg) return;
+    if (e.payload.kind === "reasoning") {
+      liveMsg.reasoning = (liveMsg.reasoning ?? "") + e.payload.text;
+    } else if (e.payload.kind === "content") {
+      liveMsg.content += e.payload.text;
+    }
+    throttledScroll();
+  });
 });
 
-onUnmounted(() => unlistenStep?.());
+onUnmounted(() => {
+  unlistenStep?.();
+  unlistenStream?.();
+});
 
 function scrollBottom() {
   nextTick(() => {
@@ -78,30 +105,41 @@ async function send() {
   if (!text || busy.value) return;
   input.value = "";
   messages.value.push({ role: "user", content: text });
+  saveHistory();
   scrollBottom();
   busy.value = true;
   stepText.value = "";
   island.setAiState("thinking");
+  // 实时气泡：思考过程和回复由 agent-stream 事件增量填充
+  const history = messages.value
+    .slice(-60)
+    .map((m) => ({ role: m.role, content: m.content }));
+  const live: Msg = { role: "assistant", content: "", reasoning: "" };
+  liveMsg = live;
+  liveIndex.value = messages.value.length;
+  messages.value.push(live);
   try {
-    const history = messages.value
-      .slice(-30)
-      .map((m) => ({ role: m.role, content: m.content }));
     const reply = await invoke<{ content: string; reasoning: string }>(
       "ai_agent_send",
       { messages: history },
     );
-    messages.value.push({
-      role: "assistant",
-      content: reply.content,
-      reasoning: reply.reasoning || undefined,
-    });
+    live.content = reply.content;
+    live.reasoning = reply.reasoning || "";
   } catch (e) {
-    messages.value.push({ role: "assistant", content: String(e) });
+    if (!live.content) {
+      live.content = String(e);
+    }
   } finally {
+    liveMsg = null;
+    liveIndex.value = -1;
     busy.value = false;
     stepText.value = "";
     island.setAiState("idle");
     island.setAgentApproval(null);
+    if (!live.content && !live.reasoning) {
+      messages.value = messages.value.filter((m) => m !== live);
+    }
+    saveHistory();
     scrollBottom();
   }
 }
@@ -155,7 +193,7 @@ watch(
       </button>
       <span v-if="!showConfig" class="ai-hint">
         {{ cfg.permission === "max" ? "最大权限模式" : "普通模式 · 高危操作需确认" }}
-        · 保留最近 30 条上下文
+        · 保留最近 60 条上下文
       </span>
       <button
         v-if="!showConfig"
@@ -223,7 +261,11 @@ watch(
 
       <div ref="listEl" class="ai-messages">
         <div v-for="(m, i) in messages" :key="i" class="ai-msg" :class="m.role">
-          <details v-if="m.reasoning" class="msg-reasoning">
+          <details
+            v-if="m.reasoning"
+            class="msg-reasoning"
+            :open="busy && i === liveIndex ? true : undefined"
+          >
             <summary>思考过程</summary>
             <div class="reasoning-body">{{ m.reasoning }}</div>
           </details>

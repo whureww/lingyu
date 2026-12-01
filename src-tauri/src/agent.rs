@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
 use std::sync::{LazyLock, Mutex, mpsc};
 use std::time::Duration;
 
@@ -273,9 +274,14 @@ fn execute_tool(app: &AppHandle, name: &str, args: &Value, max_mode: bool) -> St
         }
         "run_command" => {
             let cmd = args["command"].as_str().unwrap_or("").to_string();
-            let output = std::process::Command::new("cmd")
-                .args(["/C", &cmd])
-                .output();
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", &cmd]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW，不闪控制台
+            }
+            let output = command.output();
             match output {
                 Ok(out) => {
                     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -339,7 +345,7 @@ fn agent_send_blocking(app: AppHandle, messages: Vec<ChatMsg>) -> Result<AgentRe
     let url = format!("{}/chat/completions", cfg.api_base.trim_end_matches('/'));
 
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -351,11 +357,12 @@ fn agent_send_blocking(app: AppHandle, messages: Vec<ChatMsg>) -> Result<AgentRe
 
     let mut reasoning_all = String::new();
     for _ in 0..MAX_TOOL_ROUNDS {
+        // 流式请求：思考过程与回复内容逐段推送给前端
         let body = json!({
             "model": cfg.model,
             "messages": convo,
             "tools": tool_specs(),
-            "stream": false
+            "stream": true
         });
         let resp = client
             .post(&url)
@@ -364,41 +371,78 @@ fn agent_send_blocking(app: AppHandle, messages: Vec<ChatMsg>) -> Result<AgentRe
             .send()
             .map_err(|e| format!("请求失败: {e}"))?;
         let status = resp.status();
-        let text = resp.text().map_err(|e| e.to_string())?;
         if !status.is_success() {
+            let text = resp.text().map_err(|e| e.to_string())?;
             return Err(format!("接口返回 {status}: {}", &text[..text.len().min(600)]));
         }
-        let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        let message = value
-            .pointer("/choices/0/message")
-            .cloned()
-            .ok_or_else(|| format!("响应格式异常: {}", &text[..text.len().min(600)]))?;
 
-        let tool_calls = message.get("tool_calls").and_then(|t| t.as_array()).cloned();
-        // 收集思考模型的推理过程
-        if let Some(r) = message["reasoning_content"].as_str() {
-            if !r.trim().is_empty() {
-                if !reasoning_all.is_empty() {
-                    reasoning_all.push_str("\n\n");
+        let mut content = String::new();
+        let mut calls: Vec<Value> = Vec::new();
+        let reader = std::io::BufReader::new(resp);
+        for line in reader.lines() {
+            let line = line.map_err(|e| format!("读取流失败: {e}"))?;
+            let line = line.trim();
+            if !line.starts_with("data:") {
+                continue;
+            }
+            let data = line[5..].trim();
+            if data == "[DONE]" {
+                break;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            let delta = &v["choices"][0]["delta"];
+            if let Some(t) = delta["reasoning_content"].as_str() {
+                if !t.is_empty() {
+                    reasoning_all.push_str(t);
+                    let _ = app.emit("agent-stream", json!({ "kind": "reasoning", "text": t }));
                 }
-                reasoning_all.push_str(r);
+            }
+            if let Some(t) = delta["content"].as_str() {
+                if !t.is_empty() {
+                    content.push_str(t);
+                    let _ = app.emit("agent-stream", json!({ "kind": "content", "text": t }));
+                }
+            }
+            if let Some(tcs) = delta["tool_calls"].as_array() {
+                for tc in tcs {
+                    let idx = tc["index"].as_u64().unwrap_or(0) as usize;
+                    while calls.len() <= idx {
+                        calls.push(json!({
+                            "id": "", "type": "function",
+                            "function": { "name": "", "arguments": "" }
+                        }));
+                    }
+                    if let Some(id) = tc["id"].as_str() {
+                        calls[idx]["id"] = json!(id);
+                    }
+                    if let Some(n) = tc["function"]["name"].as_str() {
+                        let acc = calls[idx]["function"]["name"].as_str().unwrap_or("");
+                        calls[idx]["function"]["name"] = json!(acc.to_string() + n);
+                    }
+                    if let Some(a) = tc["function"]["arguments"].as_str() {
+                        let acc = calls[idx]["function"]["arguments"].as_str().unwrap_or("");
+                        calls[idx]["function"]["arguments"] = json!(acc.to_string() + a);
+                    }
+                }
             }
         }
-        let Some(calls) = tool_calls.filter(|c| !c.is_empty()) else {
+        calls.retain(|c| !c["function"]["name"].as_str().unwrap_or("").is_empty());
+
+        if calls.is_empty() {
             // 没有工具调用 → 最终回答
-            let content = message["content"]
-                .as_str()
-                .map(|s| s.to_string())
-                .unwrap_or_default();
             return Ok(AgentReply {
                 content,
                 reasoning: reasoning_all,
             });
-        };
+        }
 
-        // 先把 assistant 的 tool_calls 消息原样入列，再逐个执行并回填结果
+        // assistant 的 tool_calls 消息入列，再逐个执行并回填结果
+        let mut message = json!({ "role": "assistant", "content": content });
+        message["tool_calls"] = json!(calls);
         convo.push(message);
-        for call in calls {
+        for call in &calls {
             let id = call["id"].as_str().unwrap_or("").to_string();
             let name = call["function"]["name"].as_str().unwrap_or("").to_string();
             let args: Value = serde_json::from_str(call["function"]["arguments"].as_str().unwrap_or("{}"))
