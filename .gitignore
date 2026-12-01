@@ -30,6 +30,9 @@ mobile/android-island/.idea
 # 上传暂存
 .uploads
 
+# 官网源码（仅部署到服务器，不入仓库）
+website/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
