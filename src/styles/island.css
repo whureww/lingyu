@@ -457,6 +457,173 @@ body,
   }
 }
 
+/* 跳舞：音乐播放时的摇摆 */
+.mood-dance .face {
+  animation: face-dance 0.9s ease-in-out infinite;
+}
+
+@keyframes face-dance {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-2.5deg);
+  }
+  50% {
+    transform: translateY(-2.5px) rotate(2.5deg);
+  }
+}
+
+/* 干饭消化：肚子微微鼓起 */
+.mood-eat .head {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: head-bulge 1.4s ease-in-out infinite;
+}
+
+@keyframes head-bulge {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  50% {
+    transform: scale(1.05, 1.1);
+  }
+}
+
+/* ---------- 养成配饰与节日换装 ---------- */
+.acc-bow path {
+  fill: #ff5f9e;
+  stroke: #e8468a;
+  stroke-width: 0.7;
+}
+
+.acc-bow circle {
+  fill: #ffd0e2;
+}
+
+.acc-glasses circle,
+.acc-glasses path {
+  fill: none;
+  stroke: #4a2b3d;
+  stroke-width: 1.1;
+  opacity: 0.75;
+}
+
+.acc-hat path {
+  fill: #ffd43b;
+  stroke: #f5b800;
+  stroke-width: 0.7;
+}
+
+.acc-hat circle {
+  fill: #ff6b6b;
+}
+
+.santa {
+  display: none;
+}
+
+.santa path {
+  fill: #e8463a;
+}
+
+.santa rect {
+  fill: #ffffff;
+}
+
+.santa circle {
+  fill: #ffffff;
+}
+
+.fest-xmas .santa {
+  display: block;
+}
+
+.snow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: block;
+}
+
+.snow i {
+  position: absolute;
+  top: -5px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #ffffff;
+  opacity: 0;
+  animation: snow-fall 2.4s linear infinite;
+}
+
+.snow i:nth-child(1) { left: 2px; animation-delay: 0s; }
+.snow i:nth-child(2) { left: 9px; animation-delay: 0.5s; }
+.snow i:nth-child(3) { left: 15px; animation-delay: 1s; }
+.snow i:nth-child(4) { left: 22px; animation-delay: 1.5s; }
+.snow i:nth-child(5) { left: 28px; animation-delay: 0.8s; }
+.snow i:nth-child(6) { left: 34px; animation-delay: 1.9s; }
+
+@keyframes snow-fall {
+  0% {
+    transform: translateY(0);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateY(34px);
+    opacity: 0;
+  }
+}
+
+/* ---------- 收起态：播放频谱律动条 ---------- */
+.eq {
+  flex-shrink: 0;
+  display: flex;
+  gap: 2px;
+  align-items: flex-end;
+  height: 15px;
+}
+
+.eq i {
+  width: 3px;
+  border-radius: 1.5px;
+  background: #5cf5a8;
+  transform-origin: bottom;
+  animation: eq-bounce 0.8s ease-in-out infinite;
+}
+
+.eq i:nth-child(1) { height: 8px; animation-delay: 0s; }
+.eq i:nth-child(2) { height: 13px; animation-delay: 0.15s; }
+.eq i:nth-child(3) { height: 6px; animation-delay: 0.3s; }
+.eq i:nth-child(4) { height: 11px; animation-delay: 0.45s; }
+
+@keyframes eq-bounce {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+/* ---------- 手机通知：AI 回复按钮 ---------- */
+.ai-reply-btn {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #ffd43b;
+  border: 1px solid rgba(255, 212, 59, 0.5);
+  border-radius: 10px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+
+.ai-reply-btn:hover {
+  background: rgba(255, 212, 59, 0.18);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .face,
   .eye,
@@ -1910,6 +2077,17 @@ body,
 
 .toggle-pill.stop:hover {
   background: rgba(232, 70, 58, 0.35);
+}
+
+/* 团子成长展示 */
+.growth-value {
+  font-size: 13px;
+  color: rgba(232, 232, 238, 0.85);
+}
+
+.growth-hint {
+  font-size: 11px;
+  color: rgba(232, 232, 238, 0.4);
 }
 
 .pomo-rounds {

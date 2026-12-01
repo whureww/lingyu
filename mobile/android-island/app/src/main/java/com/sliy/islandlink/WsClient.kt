@@ -1,9 +1,12 @@
 package com.sliy.islandlink
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.widget.Toast
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -59,6 +62,18 @@ object WsClient {
                         statusText?.invoke("配对成功，通知转发已开启")
                     }
                     "pair_failed" -> statusText?.invoke("配对码不正确，请在电脑端刷新后重试")
+                    // 电脑端 AI 起草的回复：复制到剪贴板并提示
+                    "reply" -> {
+                        val text = obj.optString("text")
+                        if (text.isNotEmpty()) {
+                            val ctx = context ?: return
+                            val cb =
+                                ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("island_reply", text))
+                            Toast.makeText(ctx, "已复制 AI 回复，去聊天框粘贴发送吧", Toast.LENGTH_LONG)
+                                .show()
+                        }
+                    }
                 }
             }
 
@@ -107,7 +122,8 @@ object WsClient {
                     }
                 }
                 try {
-                    Thread.sleep(60_000)
+                    // 15 秒一跳：既是电量心跳，也用于尽快接收电脑端下发的回复
+                    Thread.sleep(15_000)
                 } catch (_: InterruptedException) {
                     break
                 }

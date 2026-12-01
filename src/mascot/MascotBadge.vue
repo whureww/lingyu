@@ -14,6 +14,19 @@ const state = computed(() => {
 // 心情：AI 对话状态优先，其次由番茄钟/气泡/投喂推导
 const moodClass = computed(() => `mood-${island.mascotMood}`);
 
+// 节日彩蛋：换装 + 装饰
+const festival = computed(() => {
+  const d = new Date();
+  const md = `${d.getMonth() + 1}-${d.getDate()}`;
+  if (md === "12-25") return "xmas";
+  if (md === "1-1") return "newyear";
+  if (md === "10-1") return "national";
+  return "";
+});
+
+const festivalClass = computed(() => (festival.value ? `fest-${festival.value}` : ""));
+const level = computed(() => island.growth.level);
+
 // 眼珠跟随鼠标：光标去哪，AI 看哪
 const pupilDx = ref(0);
 const pupilDy = ref(0);
@@ -40,7 +53,7 @@ onUnmounted(() => window.removeEventListener("mousemove", onMouseMove));
   <div
     ref="root"
     class="mascot"
-    :class="[state, moodClass]"
+    :class="[state, moodClass, festivalClass]"
     title="AI 助手（点击对话，拖文件投喂）"
     @click.stop="island.openWidget('ai')"
   >
@@ -55,8 +68,20 @@ onUnmounted(() => window.removeEventListener("mousemove", onMouseMove));
       <!-- 猫耳 -->
       <path class="ear" d="M8.8 14.5 Q4.5 3 15.5 6.8 Q11.5 9.5 8.8 14.5 Z" />
       <path class="ear" d="M31.2 14.5 Q35.5 3 24.5 6.8 Q28.5 9.5 31.2 14.5 Z" />
+      <!-- 蝴蝶结（Lv.2） -->
+      <g v-if="level >= 2" class="acc-bow">
+        <path d="M3.5 8.5 Q1 6.5 1.8 10.2 Q1 13.5 3.5 11.5 Q5 10 3.5 8.5 Z" />
+        <path d="M3.5 8.5 Q6.5 5.5 8.2 9.2 Q6.5 13 3.5 11.5 Q2.5 10 3.5 8.5 Z" />
+        <circle cx="3.9" cy="10" r="1.4" />
+      </g>
       <!-- 脸 -->
       <circle class="head" cx="20" cy="22" r="16.5" />
+      <!-- 圆框眼镜（Lv.3） -->
+      <g v-if="level >= 3" class="acc-glasses">
+        <circle cx="13.5" cy="18" r="4.9" />
+        <circle cx="26.5" cy="18" r="4.9" />
+        <path d="M18.4 17.2 Q20 15.8 21.6 17.2" />
+      </g>
       <!-- 腮红 -->
       <ellipse class="blush" cx="9" cy="24.5" rx="2.6" ry="1.8" />
       <ellipse class="blush" cx="31" cy="24.5" rx="2.6" ry="1.8" />
@@ -85,6 +110,18 @@ onUnmounted(() => window.removeEventListener("mousemove", onMouseMove));
       />
       <!-- 好奇问号 -->
       <text class="qmark" x="31" y="9">?</text>
+      <!-- 小黄帽（Lv.4） -->
+      <g v-if="level >= 4" class="acc-hat">
+        <path d="M8 11 Q20 0.5 32 11 Q20 6.5 8 11 Z" />
+        <path d="M8 11 Q20 6.5 32 11 L31 13.8 Q20 9.8 9 13.8 Z" />
+        <circle cx="20" cy="3.5" r="2.2" />
+      </g>
+      <!-- 圣诞帽（12-25） -->
+      <g class="santa">
+        <path d="M9 11.5 Q20 -2 33 11 Q21 6.5 9 11.5 Z" />
+        <rect x="8" y="10.5" width="26" height="4.5" rx="2.2" />
+        <circle cx="33" cy="8.5" r="2.5" />
+      </g>
       <!-- 待机：ω 猫嘴微笑 -->
       <path class="mouth mouth-idle" d="M14.8 25.6 Q17.4 28.2 20 26.1 Q22.6 28.2 25.2 25.6" />
       <!-- 聆听：张嘴说话 -->
@@ -100,8 +137,15 @@ onUnmounted(() => window.removeEventListener("mousemove", onMouseMove));
       <!-- 干饭：咀嚼嘴 -->
       <ellipse class="mouth mouth-eat" cx="20" cy="26.8" rx="3.2" ry="2.6" />
     </svg>
-    <!-- 庆祝彩纸 -->
-    <span v-if="island.mascotMood === 'celebrate'" class="confetti">
+    <!-- 庆祝彩纸 / 新年常驻 -->
+    <span
+      v-if="island.mascotMood === 'celebrate' || festival === 'newyear'"
+      class="confetti"
+    >
+      <i /><i /><i /><i /><i /><i />
+    </span>
+    <!-- 圣诞飘雪 -->
+    <span v-if="festival === 'xmas'" class="snow">
       <i /><i /><i /><i /><i /><i />
     </span>
   </div>

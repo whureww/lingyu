@@ -346,6 +346,7 @@ onUnmounted(() => {
             <span class="compact-weather">{{ compactWeatherText }}</span>
           </template>
           <template v-else>
+            <span v-if="island.media?.playing" class="eq"><i /><i /><i /><i /></span>
             <img v-if="compactArtUrl" class="compact-art" :src="compactArtUrl" alt="" />
             <span v-if="compactMediaText" class="compact-media">
               <MarqueeText :text="compactMediaText" />

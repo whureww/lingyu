@@ -166,6 +166,21 @@ async function decideApproval(approved: boolean) {
   }
 }
 
+/** 把 AI 最新一条回复下发手机剪贴板（搭手机心跳送达） */
+async function sendToPhone() {
+  const last = [...messages.value].reverse().find((m) => m.role === "assistant");
+  if (!last || !last.content.trim()) return;
+  try {
+    await invoke("phone_send_text", { text: last.content.trim() });
+    island.showAiBubble(
+      { kind: "done", text: "已发送到手机！留意手机上的复制提示，去聊天框粘贴即可" },
+      10000,
+    );
+  } catch (e) {
+    island.showAiBubble({ kind: "error", text: String(e) }, 10000);
+  }
+}
+
 const TOOL_NAME: Record<string, string> = {
   run_command: "执行命令",
   write_file: "写入文件",
@@ -202,6 +217,14 @@ watch(
         @click="clearHistory"
       >
         清空
+      </button>
+      <button
+        v-if="!showConfig && island.phone.device"
+        class="toolbar-btn send-phone"
+        title="把 AI 最新一条回复发送到手机剪贴板"
+        @click="sendToPhone"
+      >
+        发到手机
       </button>
     </div>
 

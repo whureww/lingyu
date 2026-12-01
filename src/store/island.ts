@@ -27,7 +27,7 @@ export interface MediaInfo {
 export type AiState = "idle" | "listening" | "thinking";
 
 /** AI 形象的心情，由番茄钟 / 气泡 / 投喂状态推导 */
-export type MascotMood = "idle" | "urgent" | "yawn" | "celebrate" | "eat" | "curious";
+export type MascotMood = "idle" | "urgent" | "yawn" | "celebrate" | "eat" | "curious" | "dance";
 
 /** AI 主动搭话气泡 */
 export interface AiBubble {
@@ -279,8 +279,9 @@ export const useIslandStore = defineStore("island", () => {
 
   // 主窗口每 30 分钟刷新一次天气
   if (getCurrentWebviewWindow().label === "main") {
-    void refreshWeather();
+    void refreshWeather().then(dailyGreeting);
     window.setInterval(() => void refreshWeather(), 30 * 60000);
+    window.setInterval(hourlyChime, 20000);
   }
 
   // ---- AI ----
@@ -373,6 +374,7 @@ export const useIslandStore = defineStore("island", () => {
 
   /** 番茄钟自然到点后自动切换阶段 */
   function pomoFinishCurrent() {
+    addGrowthPoints(10);
     if (pomodoro.phase === "focus") {
       pomodoro.rounds += 1;
       showAiBubble({ kind: "done", text: `第 ${pomodoro.rounds} 个番茄完成！休息一下吧~` }, 20000);
@@ -397,6 +399,122 @@ export const useIslandStore = defineStore("island", () => {
       // 网络异常时保留上次结果，不打断使用
     }
   }
+
+  // ---- 团子养成：成长值换等级，等级解锁配饰 ----
+  const ACCESSORY_NAME: Record<number, string> = { 2: "蝴蝶结", 3: "圆框眼镜", 4: "小黄帽" };
+  const growth = reactive(loadGrowth());
+
+  function loadGrowth() {
+    try {
+      const raw = localStorage.getItem("island-growth");
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (typeof p.points === "number" && p.points >= 0) {
+          return { points: p.points, level: Math.min(4, Math.floor(p.points / 100) + 1) };
+        }
+      }
+    } catch {
+      // 数据损坏则从头养成
+    }
+    return { points: 0, level: 1 };
+  }
+
+  /** 成长值来源：每日开机 +10、完成番茄 +10、投喂文件 +10；每 100 点升一级（上限 Lv.4） */
+  function addGrowthPoints(n: number, notify = true) {
+    growth.points += n;
+    const lv = Math.min(4, Math.floor(growth.points / 100) + 1);
+    if (lv > growth.level) {
+      growth.level = lv;
+      if (notify) {
+        showAiBubble(
+          {
+            kind: "done",
+            text: `团子升到 Lv.${lv} 啦！解锁新配饰：${ACCESSORY_NAME[lv] ?? "神秘礼物"}`,
+          },
+          12000,
+        );
+        pomodoro.celebrate = true;
+        window.setTimeout(() => {
+          pomodoro.celebrate = false;
+        }, 4000);
+      }
+    }
+    localStorage.setItem(
+      "island-growth",
+      JSON.stringify({ points: growth.points, level: growth.level }),
+    );
+  }
+
+  // ---- 每日开机欢迎 + 整点小剧场 ----
+  const FESTIVALS: Record<string, string> = {
+    "12-25": "今天是圣诞节，圣诞快乐呀🎄",
+    "1-1": "新年快乐！今年也一起加油呀🎆",
+    "10-1": "国庆节快乐！",
+  };
+
+  function dailyGreeting() {
+    const d = new Date();
+    const today = d.toDateString();
+    if (localStorage.getItem("island-greet-date") === today) return;
+    localStorage.setItem("island-greet-date", today);
+    addGrowthPoints(10, false);
+    const h = d.getHours();
+    const hello =
+      h < 5
+        ? "还没睡呀？早点休息哦"
+        : h < 11
+          ? "早呀，新的一天元气满满！"
+          : h < 14
+            ? "午安~ 记得吃午饭"
+            : h < 18
+              ? "下午好，起来活动一下眼睛吧"
+              : h < 23
+                ? "晚上好，今天辛苦啦"
+                : "夜深了，团子陪你再战一会儿";
+    let tip = "";
+    const w = weather.value;
+    if (w) {
+      if ((w.code >= 51 && w.code <= 67) || (w.code >= 80 && w.code <= 82)) {
+        tip = "今天可能有雨，记得带伞";
+      } else if (w.temp < 10) {
+        tip = "天气挺冷，多穿点";
+      } else if (w.temp > 28) {
+        tip = "天气热，注意补水防晒";
+      }
+    }
+    const fest = FESTIVALS[`${d.getMonth() + 1}-${d.getDate()}`];
+    const text = [hello, tip, fest].filter(Boolean).join(" ");
+    window.setTimeout(() => {
+      showAiBubble({ kind: "done", text }, 12000);
+      pomodoro.celebrate = true;
+      window.setTimeout(() => {
+        pomodoro.celebrate = false;
+      }, 4000);
+    }, 3000);
+  }
+
+  const CHIME_TEXT: Record<number, string> = {
+    8: "八点整，早八人冲鸭！",
+    12: "十二点啦，团子打了个大大的哈欠~",
+    15: "下午三点，来杯下午茶吧",
+    18: "六点整！收拾书包准备下课~",
+    22: "晚上十点，别熬太晚哦",
+  };
+
+  function hourlyChime() {
+    const d = new Date();
+    const key = `${d.toDateString()}-${d.getHours()}`;
+    if (d.getMinutes() !== 0 || lastChime === key) return;
+    lastChime = key;
+    if (pomodoro.phase !== "idle" || aiBubble.value) return;
+    const h = d.getHours();
+    showAiBubble(
+      { kind: "rest", text: CHIME_TEXT[h] ?? `整点报时：现在是 ${h} 点整` },
+      12000,
+    );
+  }
+
+  let lastChime = "";
 
   // ---- 剪贴板嗅探提示 ----
   const clipToast = ref<ClipSniff | null>(null);
@@ -458,8 +576,11 @@ export const useIslandStore = defineStore("island", () => {
         content: string;
       }>("ai_read_file", { path });
       showAiBubble({ kind: "done", text: `咕嘟~ 吞下了「${file.name}」，正在消化…` }, 8000);
+      // 消化一会儿再打嗝：肚子鼓鼓的一小段动画时间
       window.setTimeout(() => {
         feeding.value = false;
+        addGrowthPoints(10);
+        showAiBubble({ kind: "done", text: "嗝~ 消化好了！总结这就来：" }, 8000);
         const sizeKb = Math.max(1, Math.round(file.size / 1024));
         const body = file.is_text
           ? `文件开头内容：\n${file.content}`
@@ -467,7 +588,7 @@ export const useIslandStore = defineStore("island", () => {
         askAi(
           `我给你投喂了一个文件「${file.name}」（${sizeKb} KB）。${body}\n\n请总结这个文件是什么、有什么用，用大白话说明。`,
         );
-      }, 1300);
+      }, 2600);
     } catch (e) {
       feeding.value = false;
       showAiBubble({ kind: "error", text: `这个文件咽不下去…（${String(e)}）` }, 8000);
@@ -483,6 +604,8 @@ export const useIslandStore = defineStore("island", () => {
     if (pomodoro.celebrate) return "celebrate";
     if (aiBubble.value?.kind === "error") return "curious";
     if (aiBubble.value?.kind === "rest") return "yawn";
+    // 没别的事干但音乐在放：跟着节奏摇摆
+    if (media.value?.playing) return "dance";
     return "idle";
   });
 
@@ -572,6 +695,8 @@ export const useIslandStore = defineStore("island", () => {
     dragging,
     feedFile,
     mascotMood,
+    growth,
+    addGrowthPoints,
     phone,
     showPhoneToast,
     dismissPhoneToast,

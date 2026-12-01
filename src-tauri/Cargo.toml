@@ -1,6 +1,6 @@
 [package]
 name = "island"
-version = "0.0.2"
+version = "0.0.3"
 description = "灵动岛 - Windows 桌面动态岛"
 authors = ["xqsliy"]
 edition = "2024"

@@ -108,6 +108,7 @@ pub fn run() {
             phone_sync::phone_history,
             phone_sync::phone_clear_history,
             phone_sync::phone_unpair,
+            phone_sync::phone_send_text,
             ai::ai_get_config,
             ai::ai_save_config,
             ai::ai_chat,

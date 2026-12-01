@@ -199,6 +199,13 @@ async function deleteFile(name: string) {
 }
 
 // ---- 生命周期 ----
+/** 让 AI 起草该通知的回复：起草完在 AI 卡片点「发到手机」回传 */
+function aiReply(n: { app: string; title: string; text: string }) {
+  island.askAi(
+    `手机收到一条来自「${n.app}」的通知，标题：${n.title || "（无）"}，内容：${n.text || "（无）"}。` +
+      "请帮我起草一条合适的回复，直接输出回复正文即可，不要解释。语言风格随和自然。",
+  );
+}
 onMounted(async () => {
   info.value = await invoke<ServerInfo>("phone_server_info");
   history.value = await invoke<PhoneNotification[]>("phone_history");
@@ -299,6 +306,13 @@ onUnmounted(() => unlisteners.forEach((f) => f?.()));
         <div v-for="(n, i) in history" :key="i" class="phone-item">
           <div class="phone-item-head">
             <span class="phone-app">{{ n.app }}</span>
+            <span
+              class="ai-reply-btn"
+              title="让 AI 起草回复（发送后自动复制到手机剪贴板）"
+              @click="aiReply(n)"
+            >
+              AI 回复
+            </span>
             <span class="phone-time">{{ n.time }}</span>
           </div>
           <span v-if="n.title" class="phone-title">{{ n.title }}</span>

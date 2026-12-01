@@ -6,7 +6,7 @@
 
 **一枚常驻 Windows 桌面顶端的胶囊形工具岛**
 
-`Tauri 2` · `Rust` · `Vue 3` · `v0.0.2`
+`Tauri 2` · `Rust` · `Vue 3` · `v0.0.3`
 
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-blue)]()
