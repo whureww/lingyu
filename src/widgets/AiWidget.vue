@@ -1,0 +1,245 @@
+<script setup lang="ts">
+import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { useIslandStore } from "../store/island";
+
+const island = useIslandStore();
+
+interface Msg {
+  role: "user" | "assistant";
+  content: string;
+  reasoning?: string;
+}
+
+const STORAGE_KEY = "island-ai-history";
+
+const GREETING: Msg = {
+  role: "assistant",
+  content:
+    "你好，我是灵动岛 AI 助手。配置好接口后我可以帮你查状态、读写文件、执行命令等操作电脑；高危操作会先征求你的同意。",
+};
+
+/** 上次对话保存在本地，重启应用后依旧保留，点「清空」才清除 */
+function loadHistory(): Msg[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Msg[];
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // 数据损坏时回退到欢迎语
+  }
+  return [GREETING];
+}
+
+const messages = ref<Msg[]>(loadHistory());
+watch(
+  messages,
+  (list) => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+  },
+  { deep: true },
+);
+
+function clearHistory() {
+  messages.value = [GREETING];
+  localStorage.removeItem(STORAGE_KEY);
+}
+
+const input = ref("");
+const busy = ref(false);
+const stepText = ref("");
+const showConfig = ref(false);
+// 注意：字段名必须与 Rust 结构体一致（蛇形），否则保存时会被忽略
+const cfg = ref({ api_base: "", api_key: "", model: "", permission: "safe" });
+const listEl = ref<HTMLElement | null>(null);
+let unlistenStep: UnlistenFn | undefined;
+
+onMounted(async () => {
+  cfg.value = await invoke("ai_get_config");
+  // 执行进度提示：工具开始执行时显示
+  unlistenStep = await listen<{ tool: string }>("agent-step", (e) => {
+    stepText.value = `正在执行：${e.payload.tool}`;
+  });
+});
+
+onUnmounted(() => unlistenStep?.());
+
+function scrollBottom() {
+  nextTick(() => {
+    if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight;
+  });
+}
+
+async function send() {
+  const text = input.value.trim();
+  if (!text || busy.value) return;
+  input.value = "";
+  messages.value.push({ role: "user", content: text });
+  scrollBottom();
+  busy.value = true;
+  stepText.value = "";
+  island.setAiState("thinking");
+  try {
+    const history = messages.value
+      .slice(-30)
+      .map((m) => ({ role: m.role, content: m.content }));
+    const reply = await invoke<{ content: string; reasoning: string }>(
+      "ai_agent_send",
+      { messages: history },
+    );
+    messages.value.push({
+      role: "assistant",
+      content: reply.content,
+      reasoning: reply.reasoning || undefined,
+    });
+  } catch (e) {
+    messages.value.push({ role: "assistant", content: String(e) });
+  } finally {
+    busy.value = false;
+    stepText.value = "";
+    island.setAiState("idle");
+    island.setAgentApproval(null);
+    scrollBottom();
+  }
+}
+
+async function saveConfig() {
+  await invoke("ai_save_config", { config: cfg.value });
+  showConfig.value = false;
+}
+
+/** 切换权限模式：safe=高危需审批，max=最大权限直接执行 */
+function setPermission(mode: string) {
+  cfg.value.permission = mode;
+}
+
+/** 审批 AI 的高危操作 */
+async function decideApproval(approved: boolean) {
+  const req = island.agentApproval;
+  if (!req) return;
+  island.setAgentApproval(null);
+  try {
+    await invoke("ai_agent_approve", { id: req.id, approved });
+  } catch (e) {
+    messages.value.push({ role: "assistant", content: String(e) });
+  }
+}
+
+const TOOL_NAME: Record<string, string> = {
+  run_command: "执行命令",
+  write_file: "写入文件",
+  delete_path: "删除文件",
+};
+
+// 报错分析 / 拖拽投喂等场景：自动发送待处理的提示词
+watch(
+  () => island.aiPendingPrompt,
+  (prompt) => {
+    if (!prompt || busy.value) return;
+    island.aiPendingPrompt = null;
+    showConfig.value = false;
+    input.value = prompt;
+    void send();
+  },
+);
+</script>
+
+<template>
+  <div class="ai">
+    <div class="ai-top">
+      <button class="toolbar-btn" @click="showConfig = !showConfig">
+        {{ showConfig ? "返回对话" : "设置" }}
+      </button>
+      <span v-if="!showConfig" class="ai-hint">
+        {{ cfg.permission === "max" ? "最大权限模式" : "普通模式 · 高危操作需确认" }}
+        · 保留最近 30 条上下文
+      </span>
+      <button
+        v-if="!showConfig"
+        class="toolbar-btn clear"
+        title="清空对话记录"
+        @click="clearHistory"
+      >
+        清空
+      </button>
+    </div>
+
+    <div v-if="showConfig" class="ai-config">
+      <label>
+        接口地址
+        <input v-model="cfg.api_base" placeholder="https://api.openai.com/v1" />
+      </label>
+      <label>
+        API Key
+        <input v-model="cfg.api_key" type="password" placeholder="sk-..." />
+      </label>
+      <label>
+        模型
+        <input v-model="cfg.model" placeholder="gpt-4o-mini" />
+      </label>
+      <div class="perm-row">
+        <span class="perm-label">操作权限</span>
+        <div class="perm-options">
+          <button
+            class="toggle-pill"
+            :class="{ on: cfg.permission !== 'max' }"
+            title="执行命令/写文件/删除等高危操作前先征求你的同意"
+            @click="setPermission('safe')"
+          >
+            普通模式
+          </button>
+          <button
+            class="toggle-pill"
+            :class="{ on: cfg.permission === 'max' }"
+            title="AI 直接执行所有操作，不再弹窗确认"
+            @click="setPermission('max')"
+          >
+            最大权限
+          </button>
+        </div>
+      </div>
+      <p class="perm-note">
+        普通模式：AI 可自动查状态、读文件、打开网页；执行命令、写文件、删除文件前会弹卡片等你批准（120 秒未处理视为拒绝）。
+        最大权限：所有操作直接执行，无需审批。
+      </p>
+      <button class="primary-btn" @click="saveConfig">保存配置</button>
+    </div>
+
+    <template v-else>
+      <!-- 高危操作审批卡片 -->
+      <div v-if="island.agentApproval" class="agent-approval">
+        <span class="approval-title">
+          ⚠️ AI 请求{{ TOOL_NAME[island.agentApproval.tool] ?? island.agentApproval.tool }}
+        </span>
+        <span class="approval-detail">{{ island.agentApproval.detail }}</span>
+        <div class="approval-actions">
+          <button class="approval-btn deny" @click="decideApproval(false)">拒绝</button>
+          <button class="approval-btn allow" @click="decideApproval(true)">允许执行</button>
+        </div>
+      </div>
+
+      <div ref="listEl" class="ai-messages">
+        <div v-for="(m, i) in messages" :key="i" class="ai-msg" :class="m.role">
+          <details v-if="m.reasoning" class="msg-reasoning">
+            <summary>思考过程</summary>
+            <div class="reasoning-body">{{ m.reasoning }}</div>
+          </details>
+          {{ m.content }}
+        </div>
+        <div v-if="busy && stepText" class="ai-msg step">{{ stepText }}</div>
+      </div>
+      <div class="ai-input">
+        <input
+          v-model="input"
+          placeholder="输入问题，或让 AI 帮你操作电脑"
+          :disabled="busy"
+          @keydown.enter="send"
+        />
+        <button class="toolbar-btn send" :disabled="busy" @click="send">发送</button>
+      </div>
+    </template>
+  </div>
+</template>

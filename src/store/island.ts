@@ -1,0 +1,585 @@
+import { computed, reactive, ref, watch } from "vue";
+import { defineStore } from "pinia";
+import { invoke } from "@tauri-apps/api/core";
+import { emit as tauriEmit } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+
+export type IslandMode = "compact" | "expanded" | "widget";
+
+export interface WidgetSlot {
+  id: string;
+  name: string;
+  status: string;
+}
+
+export interface MediaInfo {
+  title: string;
+  artist: string;
+  app: string;
+  playing: boolean;
+  positionMs: number;
+  durationMs: number;
+  hasArt: boolean;
+  /** 封面 PNG base64，仅在封面更新事件中携带 */
+  artBase64: string;
+}
+
+export type AiState = "idle" | "listening" | "thinking";
+
+/** AI 形象的心情，由番茄钟 / 气泡 / 投喂状态推导 */
+export type MascotMood = "idle" | "urgent" | "yawn" | "celebrate" | "eat" | "curious";
+
+/** AI 主动搭话气泡 */
+export interface AiBubble {
+  kind: "error" | "rest" | "done";
+  text: string;
+  /** kind=error 时携带报错原文，点击后交给 AI 分析 */
+  payload?: string;
+}
+
+export interface WeatherInfo {
+  city: string;
+  temp: number;
+  feels: number;
+  humidity: number;
+  wind: number;
+  code: number;
+  is_day: number;
+  t_max: number;
+  t_min: number;
+}
+
+/** 剪贴板嗅探出的内容类型 */
+export type ClipKind = "text" | "code" | "url" | "ip" | "email" | "color" | "json" | "error";
+
+export interface ClipSniff {
+  kind: ClipKind;
+  label: string;
+  text: string;
+}
+
+/** 剪贴板内容类型嗅探 */
+export function sniffClip(text: string): ClipSniff {
+  const t = text.trim();
+  if (/^\d{4,8}$/.test(t)) return { kind: "code", label: "验证码", text: t };
+  if (/^https?:\/\/\S+$/i.test(t)) return { kind: "url", label: "链接", text: t };
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(t)) return { kind: "ip", label: "IP 地址", text: t };
+  if (/^[\w.+-]+@[\w-]+\.[\w.]+$/.test(t)) return { kind: "email", label: "邮箱", text: t };
+  if (/^#[0-9a-fA-F]{6}$/.test(t)) return { kind: "color", label: "颜色", text: t };
+  if (/^[{[]/.test(t) && /[\]}]$/.test(t)) return { kind: "json", label: "JSON", text: t };
+  const looksErr =
+    /\b(error|exception|panic|failed|traceback|segfault|segmentation fault)\b/i.test(t) ||
+    /(?:错误|异常|失败)/.test(t);
+  if (looksErr && t.length > 40) return { kind: "error", label: "报错", text: t };
+  return { kind: "text", label: "文本", text: t };
+}
+
+export interface PhoneNotification {
+  app: string;
+  title: string;
+  text: string;
+  time: string;
+}
+
+interface LyricLine {
+  t: number;
+  text: string;
+}
+
+const WIDGETS: WidgetSlot[] = [
+  { id: "media", name: "媒体", status: "已接入" },
+  { id: "record", name: "截图", status: "已接入" },
+  { id: "clipboard", name: "剪贴板", status: "已接入" },
+  { id: "monitor", name: "监控", status: "已接入" },
+  { id: "quick", name: "开关", status: "已接入" },
+  { id: "phone", name: "手机", status: "已接入" },
+  { id: "ai", name: "AI", status: "已接入" },
+  { id: "pomodoro", name: "番茄钟", status: "已接入" },
+  { id: "weather", name: "天气", status: "已接入" },
+  { id: "settings", name: "设置", status: "已接入" },
+];
+
+function parseLrc(lrc: string): LyricLine[] {
+  const out: LyricLine[] = [];
+  for (const raw of lrc.split(/\r?\n/)) {
+    const m = raw.match(/\[(\d+):(\d+)(?:\.(\d+))?\](.*)$/);
+    if (!m) continue;
+    const t =
+      Number(m[1]) * 60000 +
+      Number(m[2]) * 1000 +
+      (m[3] ? Number(m[3].padEnd(3, "0").slice(0, 3)) : 0);
+    const text = m[4]
+      .replace(/\[(?:\d+:\d+(?:\.\d+)?)\]/g, "")
+      .trim();
+    if (text) out.push({ t, text });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+let hoverTimer: number | undefined;
+let toastTimer: number | undefined;
+
+export const useIslandStore = defineStore("island", () => {
+  // ---- 岛屿形态 ----
+  const mode = ref<IslandMode>("compact");
+  const activeWidget = ref<string | null>(null);
+  const widgets = WIDGETS;
+  const pendingScreenshot = ref(false);
+
+  function applyMode(m: IslandMode) {
+    mode.value = m;
+    void invoke("set_island_mode", { mode: m });
+  }
+  function expand() {
+    activeWidget.value = null;
+    window.clearTimeout(hoverTimer);
+    if (mode.value !== "expanded") applyMode("expanded");
+  }
+  function collapse() {
+    activeWidget.value = null;
+    window.clearTimeout(hoverTimer);
+    if (mode.value !== "compact") applyMode("compact");
+  }
+  /** 鼠标移开延迟折叠，避免误触发（如拖动滑块时划出边界） */
+  function scheduleHoverCollapse() {
+    window.clearTimeout(hoverTimer);
+    hoverTimer = window.setTimeout(() => collapse(), 600);
+  }
+  function cancelHoverCollapse() {
+    window.clearTimeout(hoverTimer);
+  }
+  function openWidget(id: string) {
+    activeWidget.value = id;
+    window.clearTimeout(hoverTimer);
+    applyMode("widget");
+  }
+  function backToGrid() {
+    activeWidget.value = null;
+    window.clearTimeout(hoverTimer);
+    applyMode("expanded");
+  }
+
+  // ---- 媒体 ----
+  const media = ref<MediaInfo | null>(null);
+  const artBase64 = ref("");
+  const currentLyric = ref("");
+  const currentLyricNext = ref("");
+  const lyrics = ref<LyricLine[]>([]);
+  const lyricIndex = ref(-1);
+  const lyricDuration = ref(0);
+  const lyricError = ref("");
+  const desktopLyricsOn = ref(false);
+  const estBase = ref(0);
+  const estStartedAt = ref(0);
+  const lastSync = ref(Date.now());
+  const nowTick = ref(Date.now());
+
+  const progressKnown = computed(() => (media.value?.durationMs ?? 0) > 0);
+
+  /** 当前播放位置（毫秒）：SMTC 有进度用插值，否则用本地播放计时估算 */
+  const displayPos = computed(() => {
+    const m = media.value;
+    if (!m) return 0;
+    if (progressKnown.value) {
+      const extra = m.playing ? Math.max(0, nowTick.value - lastSync.value) : 0;
+      return Math.min(m.positionMs + extra, m.durationMs);
+    }
+    const elapsed = estStartedAt.value ? nowTick.value - estStartedAt.value : 0;
+    return Math.min(estBase.value + elapsed, lyricDuration.value || Number.MAX_SAFE_INTEGER);
+  });
+
+  // 播放/暂停切换：维护估算计时
+  watch(
+    () => media.value?.playing,
+    (playing) => {
+      if (playing) {
+        estStartedAt.value = Date.now();
+      } else if (estStartedAt.value) {
+        estBase.value += Date.now() - estStartedAt.value;
+        estStartedAt.value = 0;
+      }
+    },
+  );
+
+  // 曲目变化：拉歌词 + 时长 + 专辑图兜底，重置估算计时
+  watch(
+    () => [media.value?.title, media.value?.artist] as const,
+    async ([title, artist]) => {
+      lyrics.value = [];
+      lyricIndex.value = -1;
+      currentLyric.value = "";
+      currentLyricNext.value = "";
+      lyricError.value = "";
+      estBase.value = 0;
+      estStartedAt.value = media.value?.playing ? Date.now() : 0;
+      if (!title) {
+        lyricDuration.value = 0;
+        return;
+      }
+      try {
+        const res = await invoke<{ lrc: string; durationMs: number; artBase64: string }>(
+          "lyrics_fetch",
+          { title, artist: artist ?? "" },
+        );
+        lyrics.value = parseLrc(res.lrc);
+        lyricDuration.value = res.durationMs;
+        if (res.artBase64) artBase64.value = res.artBase64;
+      } catch (e) {
+        lyrics.value = [];
+        lyricDuration.value = 0;
+        lyricError.value = String(e);
+      }
+    },
+    { immediate: true },
+  );
+
+  /** 收到 Rust 媒体事件：更新状态并重置同步时钟 */
+  function onMediaEvent(payload: MediaInfo) {
+    media.value = payload;
+    if (payload.artBase64) artBase64.value = payload.artBase64;
+    lastSync.value = Date.now();
+    nowTick.value = Date.now();
+  }
+
+  // 常驻心跳：驱动插值进度、歌词行推进、桌面歌词推送与番茄钟到点切换
+  window.setInterval(() => {
+    nowTick.value = Date.now();
+    if (
+      pomodoro.phase !== "idle" &&
+      !pomodoro.paused &&
+      pomodoro.endsAt > 0 &&
+      nowTick.value >= pomodoro.endsAt
+    ) {
+      pomoFinishCurrent();
+    }
+    if (lyrics.value.length && media.value?.playing) {
+      const pos = displayPos.value;
+      let idx = -1;
+      for (let i = 0; i < lyrics.value.length; i += 1) {
+        if (lyrics.value[i].t <= pos) idx = i;
+        else break;
+      }
+      if (idx !== lyricIndex.value) {
+        lyricIndex.value = idx;
+        currentLyric.value = idx >= 0 ? lyrics.value[idx].text : "";
+        currentLyricNext.value = lyrics.value[idx + 1]?.text ?? "";
+        void tauriEmit("lyric-line", {
+          line: currentLyric.value,
+          next: currentLyricNext.value,
+        });
+      }
+    }
+  }, 500);
+
+  async function toggleDesktopLyrics() {
+    const show = !desktopLyricsOn.value;
+    await invoke("toggle_desktop_lyrics", { show });
+    desktopLyricsOn.value = show;
+  }
+
+  // 主窗口每 30 分钟刷新一次天气
+  if (getCurrentWebviewWindow().label === "main") {
+    void refreshWeather();
+    window.setInterval(() => void refreshWeather(), 30 * 60000);
+  }
+
+  // ---- AI ----
+  const aiState = ref<AiState>("idle");
+  function setAiState(state: AiState) {
+    aiState.value = state;
+  }
+
+  /** 待自动发送的 AI 提示词（报错分析 / 投喂文件总结等场景） */
+  const aiPendingPrompt = ref<string | null>(null);
+  /** 待审批的 AI 高危操作 */
+  const agentApproval = ref<{ id: string; tool: string; detail: string } | null>(null);
+  /** AI 正在执行的工具动作（进度提示） */
+  const agentStep = ref("");
+
+  function setAgentApproval(req: { id: string; tool: string; detail: string } | null) {
+    agentApproval.value = req;
+  }
+
+  /** 设置待发送提示词并打开 AI 卡片 */
+  function askAi(prompt: string) {
+    aiPendingPrompt.value = prompt;
+    openWidget("ai");
+  }
+
+  // ---- AI 主动搭话气泡 ----
+  const aiBubble = ref<AiBubble | null>(null);
+  let bubbleTimer: number | undefined;
+  function showAiBubble(bubble: AiBubble, ttlMs = 15000) {
+    aiBubble.value = bubble;
+    window.clearTimeout(bubbleTimer);
+    bubbleTimer = window.setTimeout(() => {
+      aiBubble.value = null;
+    }, ttlMs);
+  }
+  function dismissAiBubble() {
+    window.clearTimeout(bubbleTimer);
+    aiBubble.value = null;
+  }
+
+  // ---- 番茄钟 ----
+  const pomodoro = reactive({
+    phase: "idle" as "idle" | "focus" | "break",
+    endsAt: 0,
+    pausedRemaining: 0,
+    paused: false,
+    rounds: 0,
+    celebrate: false,
+  });
+
+  const pomoRemaining = computed(() => {
+    if (pomodoro.phase === "idle") return 0;
+    if (pomodoro.paused) return pomodoro.pausedRemaining;
+    return Math.max(0, pomodoro.endsAt - nowTick.value);
+  });
+
+  function pomoStart(phase: "focus" | "break", minutes: number) {
+    pomodoro.phase = phase;
+    pomodoro.paused = false;
+    pomodoro.pausedRemaining = 0;
+    pomodoro.celebrate = false;
+    pomodoro.endsAt = Date.now() + minutes * 60000;
+  }
+
+  function pomoPause() {
+    if (pomodoro.phase === "idle" || pomodoro.paused) return;
+    pomodoro.paused = true;
+    pomodoro.pausedRemaining = Math.max(0, pomodoro.endsAt - Date.now());
+  }
+
+  function pomoResume() {
+    if (!pomodoro.paused) return;
+    pomodoro.paused = false;
+    pomodoro.endsAt = Date.now() + pomodoro.pausedRemaining;
+  }
+
+  function pomoStop() {
+    pomodoro.phase = "idle";
+    pomodoro.paused = false;
+    pomodoro.celebrate = false;
+    pomodoro.endsAt = 0;
+  }
+
+  /** 手动跳过当前阶段（到点时间戳提前，由心跳触发切换） */
+  function pomoSkip() {
+    if (pomodoro.phase === "idle") return;
+    pomodoro.paused = false;
+    pomodoro.endsAt = Date.now() - 1;
+  }
+
+  /** 番茄钟自然到点后自动切换阶段 */
+  function pomoFinishCurrent() {
+    if (pomodoro.phase === "focus") {
+      pomodoro.rounds += 1;
+      showAiBubble({ kind: "done", text: `第 ${pomodoro.rounds} 个番茄完成！休息一下吧~` }, 20000);
+      pomoStart("break", 5);
+    } else {
+      showAiBubble({ kind: "rest", text: "休息结束，准备开始下一个番茄啦" }, 20000);
+      pomoStart("focus", 25);
+    }
+    pomodoro.celebrate = true;
+    window.setTimeout(() => {
+      pomodoro.celebrate = false;
+    }, 8000);
+  }
+
+  // ---- 天气 ----
+  const weather = ref<WeatherInfo | null>(null);
+
+  async function refreshWeather() {
+    try {
+      weather.value = await invoke<WeatherInfo>("weather_fetch");
+    } catch {
+      // 网络异常时保留上次结果，不打断使用
+    }
+  }
+
+  // ---- 剪贴板嗅探提示 ----
+  const clipToast = ref<ClipSniff | null>(null);
+  let clipToastTimer: number | undefined;
+
+  function showClipToast(sniff: ClipSniff) {
+    clipToast.value = sniff;
+    window.clearTimeout(clipToastTimer);
+    const ttl = sniff.kind === "code" ? 60000 : 10000;
+    clipToastTimer = window.setTimeout(() => {
+      clipToast.value = null;
+    }, ttl);
+  }
+
+  function dismissClipToast() {
+    window.clearTimeout(clipToastTimer);
+    clipToast.value = null;
+  }
+
+  /** 主窗口收到剪贴板更新：嗅探类型并决定是否弹提示 */
+  function onClipboardText(text: string) {
+    if (mode.value !== "compact" && mode.value !== "expanded") return;
+    const sniff = sniffClip(text);
+    if (sniff.kind === "code") {
+      showClipToast(sniff);
+    } else if (sniff.kind === "error") {
+      showClipToast(sniff);
+      showAiBubble(
+        { kind: "error", text: "好像复制到一段报错，要我看看吗？", payload: sniff.text },
+        30000,
+      );
+    } else if (sniff.kind === "url") {
+      showClipToast(sniff);
+    }
+  }
+
+  /** 点击报错气泡 → 交给 AI 分析 */
+  function analyzeClipError() {
+    if (!aiBubble.value || aiBubble.value.kind !== "error") return;
+    const payload = aiBubble.value.payload ?? "";
+    dismissAiBubble();
+    askAi(
+      `我复制了一段程序报错，请帮我分析原因并给出修复建议（用大白话解释）：\n\n${payload.slice(0, 4000)}`,
+    );
+  }
+
+  // ---- 拖拽投喂 ----
+  const feeding = ref(false);
+  const dragging = ref(false);
+
+  async function feedFile(path: string) {
+    if (feeding.value) return;
+    feeding.value = true;
+    try {
+      const file = await invoke<{
+        name: string;
+        size: number;
+        is_text: boolean;
+        content: string;
+      }>("ai_read_file", { path });
+      showAiBubble({ kind: "done", text: `咕嘟~ 吞下了「${file.name}」，正在消化…` }, 8000);
+      window.setTimeout(() => {
+        feeding.value = false;
+        const sizeKb = Math.max(1, Math.round(file.size / 1024));
+        const body = file.is_text
+          ? `文件开头内容：\n${file.content}`
+          : "（二进制文件，无法直接读取内容）";
+        askAi(
+          `我给你投喂了一个文件「${file.name}」（${sizeKb} KB）。${body}\n\n请总结这个文件是什么、有什么用，用大白话说明。`,
+        );
+      }, 1300);
+    } catch (e) {
+      feeding.value = false;
+      showAiBubble({ kind: "error", text: `这个文件咽不下去…（${String(e)}）` }, 8000);
+    }
+  }
+
+  // ---- 形象心情 ----
+  const mascotMood = computed<MascotMood>(() => {
+    if (feeding.value) return "eat";
+    if (pomodoro.phase === "focus" && !pomodoro.paused && pomoRemaining.value < 5 * 60000) {
+      return "urgent";
+    }
+    if (pomodoro.celebrate) return "celebrate";
+    if (aiBubble.value?.kind === "error") return "curious";
+    if (aiBubble.value?.kind === "rest") return "yawn";
+    return "idle";
+  });
+
+  // ---- 久坐提醒（仅主窗口运行） ----
+  let activeSince = 0;
+  window.setInterval(() => {
+    if (getCurrentWebviewWindow().label !== "main") return;
+    void invoke<number>("get_idle_ms").then((idleMs) => {
+      if (idleMs > 5 * 60000) {
+        // 离开超过 5 分钟视为已休息
+        activeSince = 0;
+        return;
+      }
+      if (!activeSince) {
+        activeSince = Date.now();
+        return;
+      }
+      if (Date.now() - activeSince >= 60 * 60000 && !aiBubble.value) {
+        activeSince = Date.now();
+        showAiBubble({ kind: "rest", text: "连续用电脑一小时啦，起来伸个懒腰吧~" }, 30000);
+      }
+    });
+  }, 30000);
+  // ---- 手机 ----
+  const phone = reactive({
+    device: null as string | null,
+    batteryLevel: null as number | null,
+    charging: null as boolean | null,
+    history: [] as PhoneNotification[],
+    toast: null as PhoneNotification | null,
+  });
+
+  function showPhoneToast(notif: PhoneNotification) {
+    phone.toast = notif;
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      phone.toast = null;
+    }, 5000);
+  }
+  function dismissPhoneToast() {
+    window.clearTimeout(toastTimer);
+    phone.toast = null;
+  }
+
+  return {
+    mode,
+    activeWidget,
+    widgets,
+    pendingScreenshot,
+    media,
+    artBase64,
+    currentLyric,
+    currentLyricNext,
+    lyrics,
+    lyricIndex,
+    lyricDuration,
+    lyricError,
+    desktopLyricsOn,
+    displayPos,
+    progressKnown,
+    onMediaEvent,
+    toggleDesktopLyrics,
+    aiState,
+    setAiState,
+    aiPendingPrompt,
+    askAi,
+    agentApproval,
+    agentStep,
+    setAgentApproval,
+    aiBubble,
+    showAiBubble,
+    dismissAiBubble,
+    analyzeClipError,
+    pomodoro,
+    pomoRemaining,
+    pomoStart,
+    pomoPause,
+    pomoResume,
+    pomoStop,
+    pomoSkip,
+    weather,
+    refreshWeather,
+    clipToast,
+    onClipboardText,
+    dismissClipToast,
+    feeding,
+    dragging,
+    feedFile,
+    mascotMood,
+    phone,
+    showPhoneToast,
+    dismissPhoneToast,
+    expand,
+    collapse,
+    scheduleHoverCollapse,
+    cancelHoverCollapse,
+    openWidget,
+    backToGrid,
+  };
+});
