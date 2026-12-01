@@ -346,7 +346,7 @@ onUnmounted(() => {
         <div class="expanded-header">
           <MascotBadge />
           <span class="island-title">灵动岛</span>
-          <button class="collapse-btn" @click="island.collapse()">收起</button>
+          <button class="collapse-btn" @click.stop="island.collapse()">收起</button>
         </div>
         <div class="icon-grid">
           <button
@@ -395,9 +395,9 @@ onUnmounted(() => {
       <template v-else>
         <div class="widget-view">
           <div class="widget-toolbar">
-            <button class="toolbar-btn" @click="island.backToGrid()">返回</button>
+            <button class="toolbar-btn" @click.stop="island.backToGrid()">返回</button>
             <span class="widget-view-title">{{ activeTitle }}</span>
-            <button class="toolbar-btn" @click="island.collapse()">收起</button>
+            <button class="toolbar-btn" @click.stop="island.collapse()">收起</button>
           </div>
           <div class="widget-body">
             <component :is="activeComp" v-if="activeComp" :text="activePlaceholder" />
