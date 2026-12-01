@@ -32,6 +32,12 @@ async function saveCity() {
   }
 }
 
+/** 清空城市 = 回到 IP 自动定位模式 */
+async function autoLocate() {
+  city.value = "";
+  await saveCity();
+}
+
 onMounted(async () => {
   city.value = await invoke<string>("weather_get_city");
 });
@@ -77,7 +83,7 @@ onMounted(async () => {
     <div class="weather-city">
       <input
         v-model="city"
-        placeholder="输入城市名，如：昆明"
+        placeholder="留空自动定位，或填城市/区/县名"
         @keydown.enter="saveCity"
       />
       <button class="toolbar-btn" :disabled="saving" @click="saveCity">保存</button>
@@ -85,6 +91,11 @@ onMounted(async () => {
         刷新
       </button>
     </div>
-    <p class="weather-note">收起岛后，无媒体播放时胶囊会显示天气速览</p>
+    <div class="weather-actions">
+      <button class="toolbar-btn" :disabled="saving" @click="autoLocate">
+        自动定位
+      </button>
+    </div>
+    <p class="weather-note">默认按网络位置自动获取天气，可切换为指定城市/区/县查询</p>
   </div>
 </template>

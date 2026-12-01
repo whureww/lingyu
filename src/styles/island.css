@@ -584,6 +584,7 @@ body,
   gap: 2px;
   align-items: flex-end;
   height: 15px;
+  margin-right: 12px;
 }
 
 .eq i {

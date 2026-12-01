@@ -254,12 +254,21 @@ pub fn phone_list_dir(
     )?;
     let mut entries = Vec::new();
     for line in out.lines() {
-        let name = line.trim().trim_end_matches('\r');
-        if name.is_empty() || name.contains("No such file") || name.contains("Permission denied") {
+        let raw = line.trim().trim_end_matches('\r');
+        if raw.is_empty() || raw.contains("No such file") || raw.contains("Permission denied") {
             continue;
         }
-        let is_dir = name.ends_with('/');
-        let clean = name.trim_end_matches('/').to_string();
+        // ls -F 的类型标记：/ 目录、@ 软链接、* 可执行——剥掉标记，
+        // 软链接（如 /sdcard -> /storage/emulated/0）按目录处理以便进入
+        let mut clean = raw.to_string();
+        let mut is_dir = raw.ends_with('/');
+        while clean.ends_with('/') || clean.ends_with('@') || clean.ends_with('*') {
+            if clean.ends_with('@') {
+                is_dir = true;
+            }
+            clean.pop();
+        }
+        let clean = clean.trim_end_matches('/').to_string();
         if clean.is_empty() {
             continue;
         }

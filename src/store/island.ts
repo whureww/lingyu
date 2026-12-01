@@ -233,8 +233,21 @@ export const useIslandStore = defineStore("island", () => {
     { immediate: true },
   );
 
-  /** 收到 Rust 媒体事件：更新状态并重置同步时钟 */
+  /** 收到 Rust 媒体事件：更新状态并重置同步时钟。
+   *  同曲目且上报进度明显回跳（暂停恢复时部分播放器会报 0）时沿用本地推算位置，防止进度条从头开始 */
   function onMediaEvent(payload: MediaInfo) {
+    const prev = media.value;
+    const lastPos = displayPos.value;
+    const sameTrack =
+      prev && prev.title === payload.title && prev.artist === payload.artist;
+    if (
+      sameTrack &&
+      lastPos > 3000 &&
+      payload.positionMs < lastPos - 3000 &&
+      (payload.durationMs === prev.durationMs || !payload.durationMs)
+    ) {
+      payload = { ...payload, positionMs: lastPos };
+    }
     media.value = payload;
     if (payload.artBase64) artBase64.value = payload.artBase64;
     lastSync.value = Date.now();
