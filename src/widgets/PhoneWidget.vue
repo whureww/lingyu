@@ -343,7 +343,7 @@ onUnmounted(() => unlisteners.forEach((f) => f?.()));
           :disabled="installing || (tools.adb && tools.scrcpy)"
           @click="installTools"
         >
-          {{ installing ? "自动安装中，约 1~3 分钟..." : installDone ? "已安装完成 ✓ 再次安装" : "一键自动安装（ADB + scrcpy）" }}
+          {{ installing ? "自动安装中，约 1~3 分钟..." : installDone ? "已安装完成，再次安装" : "一键自动安装（ADB + scrcpy）" }}
         </button>
         <p class="tools-note">
           一键安装自动从官方/加速源下载并配置到位。也可手动下载后把 adb.exe、scrcpy.exe 放进工具目录。

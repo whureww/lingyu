@@ -1239,10 +1239,6 @@ body,
   list-style: none;
 }
 
-.msg-reasoning summary::before {
-  content: "💡 ";
-}
-
 .msg-reasoning[open] summary {
   color: rgba(232, 232, 238, 0.7);
 }
@@ -1990,6 +1986,9 @@ body,
 
 /* ---------- 收起态：番茄钟 / 天气 / 剪贴板提示 ---------- */
 .compact-pomo {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 14px;
   font-weight: 600;
   color: #ffb37a;
@@ -1998,6 +1997,9 @@ body,
 }
 
 .compact-weather {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 13px;
   color: rgba(232, 232, 238, 0.85);
 }
@@ -2111,8 +2113,9 @@ body,
 }
 
 .weather-icon {
-  font-size: 44px;
-  line-height: 1;
+  display: flex;
+  align-items: center;
+  color: #74c0fc;
 }
 
 .weather-main {

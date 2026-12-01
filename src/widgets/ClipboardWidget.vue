@@ -2,23 +2,13 @@
 import { onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { sniffClip, type ClipKind } from "../store/island";
+import { sniffClip } from "../store/island";
+import SvgIcon from "../components/SvgIcon.vue";
 
 interface ClipItem {
   text: string;
   time: string;
 }
-
-const KIND_ICON: Record<ClipKind, string> = {
-  text: "📋",
-  code: "🔢",
-  url: "🔗",
-  ip: "🌐",
-  email: "✉️",
-  color: "🎨",
-  json: "{ }",
-  error: "⚠️",
-};
 
 const items = ref<ClipItem[]>([]);
 const copiedIndex = ref<number | null>(null);
@@ -57,7 +47,7 @@ onUnmounted(() => unlisten?.());
       @click="copy(index, item.text)"
     >
       <span class="clip-kind" :title="sniffClip(item.text).label">
-        {{ KIND_ICON[sniffClip(item.text).kind] }}
+        <SvgIcon :icon="sniffClip(item.text).kind" :size="14" />
       </span>
       <span class="clip-text">{{ item.text }}</span>
       <span

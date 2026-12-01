@@ -2,22 +2,24 @@
 import { onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useIslandStore } from "../store/island";
+import SvgIcon from "../components/SvgIcon.vue";
+import { wmoKind } from "../components/iconPaths";
 
 const island = useIslandStore();
 const city = ref("");
 const saving = ref(false);
 
-/** WMO 天气代码 → 图标与中文描述 */
-function codeInfo(code: number): { icon: string; text: string } {
-  if (code === 0) return { icon: "☀️", text: "晴" };
-  if (code <= 3) return { icon: "⛅", text: "多云" };
-  if (code <= 48) return { icon: "🌫️", text: "雾" };
-  if (code <= 57) return { icon: "🌦️", text: "毛毛雨" };
-  if (code <= 67) return { icon: "🌧️", text: "雨" };
-  if (code <= 77) return { icon: "🌨️", text: "雪" };
-  if (code <= 82) return { icon: "🌧️", text: "阵雨" };
-  if (code <= 86) return { icon: "🌨️", text: "阵雪" };
-  return { icon: "⛈️", text: "雷暴" };
+/** WMO 天气代码 → 中文描述 */
+function codeText(code: number): string {
+  if (code === 0) return "晴";
+  if (code <= 3) return "多云";
+  if (code <= 48) return "雾";
+  if (code <= 57) return "毛毛雨";
+  if (code <= 67) return "雨";
+  if (code <= 77) return "雪";
+  if (code <= 82) return "阵雨";
+  if (code <= 86) return "阵雪";
+  return "雷暴";
 }
 
 async function saveCity() {
@@ -39,13 +41,13 @@ onMounted(async () => {
   <div class="weather">
     <template v-if="island.weather">
       <div class="weather-now">
-        <span class="weather-icon">{{
-          codeInfo(island.weather.code).icon
-        }}</span>
+        <span class="weather-icon">
+          <SvgIcon :icon="wmoKind(island.weather.code)" :size="46" />
+        </span>
         <div class="weather-main">
           <span class="weather-temp">{{ Math.round(island.weather.temp) }}°C</span>
           <span class="weather-desc">
-            {{ codeInfo(island.weather.code).text }} · {{ island.weather.city }}
+            {{ codeText(island.weather.code) }} · {{ island.weather.city }}
           </span>
         </div>
       </div>

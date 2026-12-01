@@ -7,6 +7,8 @@ import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import type { Component } from "vue";
 import { useIslandStore } from "./store/island";
 import MarqueeText from "./components/MarqueeText.vue";
+import SvgIcon from "./components/SvgIcon.vue";
+import { wmoKind } from "./components/iconPaths";
 import MascotBadge from "./mascot/MascotBadge.vue";
 import ClipboardWidget from "./widgets/ClipboardWidget.vue";
 import MonitorWidget from "./widgets/MonitorWidget.vue";
@@ -76,45 +78,22 @@ const compactPomoText = computed(() => {
   const total = Math.ceil(island.pomoRemaining / 1000);
   const mm = String(Math.floor(total / 60)).padStart(2, "0");
   const ss = String(total % 60).padStart(2, "0");
-  const icon = p.paused ? "⏸" : p.phase === "focus" ? "🍅" : "☕";
-  return `${icon} ${mm}:${ss}${p.phase === "break" ? " 休息" : ""}`;
+  return `${mm}:${ss}${p.phase === "break" ? " 休息" : ""}${p.paused ? " 已暂停" : ""}`;
 });
 
-const WEATHER_ICON: Record<number, string> = {
-  0: "☀️",
-  1: "🌤️",
-  2: "⛅",
-  3: "☁️",
-  45: "🌫️",
-  48: "🌫️",
-  51: "🌦️",
-  53: "🌦️",
-  55: "🌦️",
-  61: "🌧️",
-  63: "🌧️",
-  65: "🌧️",
-  71: "🌨️",
-  73: "🌨️",
-  75: "🌨️",
-  80: "🌦️",
-  81: "🌧️",
-  82: "🌧️",
-  95: "⛈️",
-  96: "⛈️",
-  99: "⛈️",
-};
+const pomoIcon = computed(() => {
+  const p = island.pomodoro;
+  if (p.paused) return "pause";
+  return p.phase === "focus" ? "timer" : "coffee";
+});
+
+const weatherIcon = computed(() => wmoKind(island.weather?.code ?? 3));
 
 const compactWeatherText = computed(() => {
   const w = island.weather;
   if (!w || compactMediaText.value) return "";
-  return `${WEATHER_ICON[w.code] ?? "🌡️"} ${Math.round(w.temp)}° ${w.city}`;
+  return `${Math.round(w.temp)}° ${w.city}`;
 });
-
-const CLIP_ICON: Record<string, string> = {
-  code: "🔢",
-  url: "🔗",
-  error: "⚠️",
-};
 
 /** 点击剪贴板提示条：链接直接打开，其余仅关闭 */
 function onClipToastClick() {
@@ -334,16 +313,23 @@ onUnmounted(() => {
           @click.stop="onClipToastClick"
         >
           <span class="toast-app">
-            {{ CLIP_ICON[island.clipToast.kind] ?? "📋" }} {{ island.clipToast.label }}
+            <SvgIcon :icon="island.clipToast.kind" :size="13" />
+            {{ island.clipToast.label }}
           </span>
           <span class="toast-text">{{ island.clipToast.text }}</span>
         </div>
         <div v-else class="zone-compact">
           <template v-if="compactPomoText">
-            <span class="compact-pomo">{{ compactPomoText }}</span>
+            <span class="compact-pomo">
+              <SvgIcon :icon="pomoIcon" :size="14" />
+              {{ compactPomoText }}
+            </span>
           </template>
           <template v-else-if="compactWeatherText">
-            <span class="compact-weather">{{ compactWeatherText }}</span>
+            <span class="compact-weather">
+              <SvgIcon :icon="weatherIcon" :size="16" />
+              {{ compactWeatherText }}
+            </span>
           </template>
           <template v-else>
             <span v-if="island.media?.playing" class="eq"><i /><i /><i /><i /></span>

@@ -3,6 +3,7 @@ import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useIslandStore } from "../store/island";
+import SvgIcon from "../components/SvgIcon.vue";
 
 const island = useIslandStore();
 
@@ -273,7 +274,8 @@ watch(
       <!-- 高危操作审批卡片 -->
       <div v-if="island.agentApproval" class="agent-approval">
         <span class="approval-title">
-          ⚠️ AI 请求{{ TOOL_NAME[island.agentApproval.tool] ?? island.agentApproval.tool }}
+          <SvgIcon icon="warn" :size="15" />
+          AI 请求{{ TOOL_NAME[island.agentApproval.tool] ?? island.agentApproval.tool }}
         </span>
         <span class="approval-detail">{{ island.agentApproval.detail }}</span>
         <div class="approval-actions">
