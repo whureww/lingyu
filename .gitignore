@@ -19,6 +19,7 @@ src-tauri/gen/schemas
 # 安装包输出与内置引导器
 installer/output
 installer/*.exe
+!installer/MicrosoftEdgeWebview2Setup.exe
 
 # 安卓项目构建产物
 mobile/android-island/.gradle
