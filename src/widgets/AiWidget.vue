@@ -142,6 +142,13 @@ async function send() {
     }
     saveHistory();
     scrollBottom();
+    // 投喂/报错分析等挂起的提示词：上一次对话结束后自动补发
+    const pending = island.aiPendingPrompt;
+    if (pending && !busy.value) {
+      island.aiPendingPrompt = null;
+      input.value = pending;
+      void send();
+    }
   }
 }
 
@@ -188,7 +195,9 @@ const TOOL_NAME: Record<string, string> = {
   delete_path: "删除文件",
 };
 
-// 报错分析 / 拖拽投喂等场景：自动发送待处理的提示词
+// 报错分析 / 拖拽投喂等场景：自动发送待处理的提示词。
+// immediate 必须开：提示词往往在卡片挂载前就已写入 store，挂载后值不再变化，
+// 没有它时 watch 永远不触发（投喂后"迟迟没有总结"的根因）
 watch(
   () => island.aiPendingPrompt,
   (prompt) => {
@@ -198,6 +207,7 @@ watch(
     input.value = prompt;
     void send();
   },
+  { immediate: true },
 );
 </script>
 

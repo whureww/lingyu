@@ -34,6 +34,7 @@ chrono = "0.4"
 winreg = "0.55"
 windows = { version = "0.62", features = [
     "Foundation",
+    "Devices_Geolocation",
     "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",

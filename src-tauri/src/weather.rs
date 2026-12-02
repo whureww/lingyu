@@ -59,23 +59,113 @@ fn client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// 城市名解析坐标（Open-Meteo geocoding，支持城市/区/县名）
+/// 城市名解析坐标：Open-Meteo 优先（大城市快），查不到（多数区县不在其库里）落 Photon/OSM
 fn geocode(city: &str) -> Result<(f64, f64, String), String> {
+    geocode_open_meteo(city).or_else(|_| geocode_photon(city))
+        .map_err(|_| format!("未找到「{city}」，试试写全称（如：昆明市嵩明县）"))
+}
+
+fn geocode_open_meteo(city: &str) -> Result<(f64, f64, String), String> {
     let url = format!(
         "https://geocoding-api.open-meteo.com/v1/search?name={city}&count=1&language=zh&format=json"
     );
     let resp = client()?.get(&url).send().map_err(|e| e.to_string())?;
     let value: Value = resp.json().map_err(|e| e.to_string())?;
-    let item = value
-        .pointer("/results/0")
-        .ok_or_else(|| format!("未找到「{city}」，试试写全称（如：呈贡区）"))?;
+    let item = value.pointer("/results/0").ok_or("not found")?;
     let lat = item["latitude"].as_f64().ok_or("解析纬度失败")?;
     let lon = item["longitude"].as_f64().ok_or("解析经度失败")?;
     let name = item["name"].as_str().unwrap_or(city).to_string();
     Ok((lat, lon, name))
 }
 
-/// IP 自动定位：ip-api（HTTP）优先，ipapi.co（HTTPS）兜底
+/// Photon（OSM）兜底：支持中文区县/乡镇等小地名，免 Key
+fn geocode_photon(city: &str) -> Result<(f64, f64, String), String> {
+    let url = format!("https://photon.komoot.io/api/?q={city}&limit=1");
+    let resp = client()?.get(&url).send().map_err(|e| e.to_string())?;
+    let value: Value = resp.json().map_err(|e| e.to_string())?;
+    let feature = value.pointer("/features/0").ok_or("not found")?;
+    let coords = feature
+        .pointer("/geometry/coordinates")
+        .and_then(|c| c.as_array())
+        .ok_or("解析坐标失败")?;
+    let lon = coords.first().and_then(|v| v.as_f64()).ok_or("解析经度失败")?;
+    let lat = coords.get(1).and_then(|v| v.as_f64()).ok_or("解析纬度失败")?;
+    let name = feature
+        .pointer("/properties/name")
+        .and_then(|n| n.as_str())
+        .unwrap_or(city)
+        .to_string();
+    Ok((lat, lon, name))
+}
+
+/// 坐标 → 中文地名（BigDataCloud 免 Key 客户端接口，Photon 兜底）
+fn reverse_name(lat: f64, lon: f64) -> Option<String> {
+    let c = client().ok()?;
+    let url = format!(
+        "https://api.bigdatacloud.net/data/reverse-geocode-client?latitude={lat}&longitude={lon}&localityLanguage=zh"
+    );
+    if let Ok(resp) = c.get(&url).send() {
+        if let Ok(v) = resp.json::<Value>() {
+            let pick = |k: &str| {
+                v[k].as_str()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            };
+            if let Some(name) = pick("locality")
+                .or_else(|| pick("city"))
+                .or_else(|| pick("principalSubdivision"))
+            {
+                return Some(name);
+            }
+        }
+    }
+    let url = format!("https://photon.komoot.io/reverse?lon={lon}&lat={lat}");
+    let v: Value = c.get(&url).send().ok()?.json().ok()?;
+    v.pointer("/features/0/properties/name")
+        .and_then(|n| n.as_str())
+        .map(|s| s.to_string())
+}
+
+/// Windows 系统定位（GPS/Wi-Fi/基站，精度远高于 IP 估算）。
+/// GetGeopositionAsync 可能长时间无结果，放独立线程等待，最多 12 秒超时。
+fn win_locate() -> Result<(f64, f64, String), String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Result<(f64, f64), String>>();
+    std::thread::spawn(move || {
+        let inner = || -> Result<(f64, f64), String> {
+            use windows::Devices::Geolocation::{Geolocator, PositionAccuracy};
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+            unsafe {
+                let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+                // 0x80010106 = 已按其他线程模型初始化，直接复用即可
+                if hr.is_err() && hr != windows::core::HRESULT(0x80010106u32 as i32) {
+                    return Err(format!("COM 初始化失败: {hr:?}"));
+                }
+            }
+            let locator = Geolocator::new().map_err(|e| format!("定位服务不可用: {e}"))?;
+            let _ = locator.SetDesiredAccuracy(PositionAccuracy::High);
+            let op = locator
+                .GetGeopositionAsync()
+                .map_err(|e| format!("定位请求被拒绝（检查系统「定位服务」是否开启）: {e}"))?;
+            let pos = op.join().map_err(|e| format!("系统定位失败: {e}"))?;
+            let coord = pos.Coordinate().map_err(|e| format!("定位结果异常: {e}"))?;
+            let lat = coord.Latitude().map_err(|e| e.to_string())?;
+            let lon = coord.Longitude().map_err(|e| e.to_string())?;
+            Ok((lat, lon))
+        };
+        let _ = tx.send(inner());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(12)) {
+        Ok(Ok((lat, lon))) => {
+            let name = reverse_name(lat, lon).unwrap_or_else(|| "当前位置".to_string());
+            Ok((lat, lon, name))
+        }
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err("系统定位超时".to_string()),
+    }
+}
+
+/// IP 自动定位：ip-api（HTTP）优先，ipapi.co（HTTPS）兜底，仅作系统定位失败后的降级方案
 fn ip_locate() -> Result<(f64, f64, String), String> {
     let c = client()?;
     if let Ok(resp) = c
@@ -136,11 +226,12 @@ pub async fn weather_fetch(app: AppHandle) -> Result<WeatherNow, String> {
 fn weather_fetch_blocking(app: &AppHandle) -> Result<WeatherNow, String> {
     let mut cfg = load_config(app);
     let (lat, lon, name) = if cfg.city.trim().is_empty() {
-        // 自动定位：有坐标缓存直接用，没有就 IP 定位并缓存
+        // 自动定位：有坐标缓存直接用；否则优先 Windows 系统定位（GPS/Wi-Fi，精确到街道级），
+        // 失败（定位服务关闭/超时）才退回 IP 估算
         if cfg.lat != 0.0 || cfg.lon != 0.0 {
             (cfg.lat, cfg.lon, cfg.loc_name.clone())
         } else {
-            let (lat, lon, name) = ip_locate()?;
+            let (lat, lon, name) = win_locate().or_else(|_| ip_locate())?;
             cfg.lat = lat;
             cfg.lon = lon;
             cfg.loc_name = name.clone();

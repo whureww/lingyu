@@ -109,9 +109,48 @@ pub struct FilePreview {
     pub content: String,
 }
 
-/// 读取文件预览：文本文件返回开头片段，供拖拽投喂后交给 AI 总结
+/// 从 docx（zip 包里的 word/document.xml）提取纯文本
+fn docx_text(p: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(p).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut xml = String::new();
+    archive
+        .by_name("word/document.xml")
+        .ok()?
+        .read_to_string(&mut xml)
+        .ok()?;
+    // 段落结束换成换行，再剥掉所有 XML 标签
+    let stripped = xml.replace("</w:p>", "\n");
+    let mut out = String::with_capacity(stripped.len() / 2);
+    let mut in_tag = false;
+    for ch in stripped.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    Some(
+        out.replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'"),
+    )
+}
+
+/// 读取文件预览：文本/docx 返回开头片段，供拖拽投喂后交给 AI 总结。
+/// 读大文件不能在主线程做，改为 spawn_blocking 异步命令
 #[tauri::command]
-pub fn ai_read_file(path: String) -> Result<FilePreview, String> {
+pub async fn ai_read_file(path: String) -> Result<FilePreview, String> {
+    tauri::async_runtime::spawn_blocking(move || ai_read_file_blocking(path))
+        .await
+        .map_err(|e| format!("任务执行失败: {e}"))?
+}
+
+pub fn ai_read_file_blocking(path: String) -> Result<FilePreview, String> {
     let p = std::path::Path::new(&path);
     let meta = std::fs::metadata(p).map_err(|e| format!("无法读取文件: {e}"))?;
     let name = p
@@ -129,20 +168,27 @@ pub fn ai_read_file(path: String) -> Result<FilePreview, String> {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let is_text = size <= 2 * 1024 * 1024 && TEXT_EXTS.contains(&ext.as_str());
 
-    let content = if is_text {
+    let content: Option<String> = if ext == "docx" {
+        // Word 文档：解包提取正文文本
+        if size <= 20 * 1024 * 1024 {
+            docx_text(p).filter(|s| !s.trim().is_empty())
+        } else {
+            None
+        }
+    } else if size <= 2 * 1024 * 1024 && TEXT_EXTS.contains(&ext.as_str()) {
         let bytes = std::fs::read(p).map_err(|e| format!("无法读取文件: {e}"))?;
-        String::from_utf8_lossy(&bytes[..bytes.len().min(8000)]).to_string()
+        Some(String::from_utf8_lossy(&bytes[..bytes.len().min(8000)]).to_string())
     } else {
-        String::new()
+        None
     };
 
+    let is_text = content.is_some();
     Ok(FilePreview {
         name,
         path,
         size,
         is_text,
-        content,
+        content: content.unwrap_or_default(),
     })
 }

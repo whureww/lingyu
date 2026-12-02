@@ -96,6 +96,8 @@ onMounted(async () => {
         自动定位
       </button>
     </div>
-    <p class="weather-note">默认按网络位置自动获取天气，可切换为指定城市/区/县查询</p>
+    <p class="weather-note">
+      自动定位优先使用系统定位（GPS / Wi-Fi，需系统开启「定位服务」），失败才按网络估算；区县名可直接搜索
+    </p>
   </div>
 </template>

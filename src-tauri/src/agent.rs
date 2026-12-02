@@ -241,7 +241,7 @@ fn execute_tool(app: &AppHandle, name: &str, args: &Value, max_mode: bool) -> St
         }
         "read_file" => {
             let path = args["path"].as_str().unwrap_or("").to_string();
-            match ai::ai_read_file(path) {
+            match ai::ai_read_file_blocking(path) {
                 Ok(p) => fmt_result(&json!({
                     "name": p.name,
                     "size": p.size,

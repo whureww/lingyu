@@ -290,10 +290,8 @@ export const useIslandStore = defineStore("island", () => {
     desktopLyricsOn.value = show;
   }
 
-  // 主窗口每 30 分钟刷新一次天气
+  // 主窗口：整点报时
   if (getCurrentWebviewWindow().label === "main") {
-    void refreshWeather().then(dailyGreeting);
-    window.setInterval(() => void refreshWeather(), 30 * 60000);
     window.setInterval(hourlyChime, 20000);
   }
 
@@ -411,6 +409,13 @@ export const useIslandStore = defineStore("island", () => {
     } catch {
       // 网络异常时保留上次结果，不打断使用
     }
+  }
+
+  // 主窗口：启动拉一次天气，之后每 30 分钟刷新。
+  // 注意必须放在 weather 声明之后，否则 TDZ 报错导致启动永远拉不到天气
+  if (getCurrentWebviewWindow().label === "main") {
+    void refreshWeather().then(dailyGreeting);
+    window.setInterval(() => void refreshWeather(), 30 * 60000);
   }
 
   // ---- 团子养成：成长值换等级，等级解锁配饰 ----
