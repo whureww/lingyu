@@ -4,14 +4,15 @@
 ; 打包命令：ISCC.exe island.iss（Inno Setup 安装后自带命令行工具）
 
 [Setup]
+#define AppVer "0.0.5"
 AppName=灵动岛
-AppVersion=0.1.0
+AppVersion={#AppVer}
 AppPublisher=xqsliy
 DefaultDirName={autopf}\Island
 DefaultGroupName=灵动岛
 UninstallDisplayIcon={app}\island.exe
 OutputDir=installer
-OutputBaseFilename=Island-0.1.0-setup
+OutputBaseFilename=Island-{#AppVer}-setup
 Compression=lzma2
 SolidCompression=yes
 ; 按当前用户安装（免管理员权限），与开机自启的 HKCU 注册表项保持一致
