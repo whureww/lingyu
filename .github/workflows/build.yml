@@ -39,12 +39,11 @@ jobs:
         shell: pwsh
         run: |
           $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          # iss 文件为 GBK 编码（含中文注释），用 Latin-1 做字节级安全替换
-          $enc = [Text.Encoding]::GetEncoding(28591)
-          $p = "island.iss"
-          $t = [IO.File]::ReadAllText($p, $enc)
-          $t = $t -replace '#define AppVer "[\d\.]+"', ('#define AppVer "' + $ver + '"')
-          [IO.File]::WriteAllText($p, $t, $enc)
+          # iss 文件为 UTF-8 编码（含中文注释），仅替换版本行
+          $p = "installer\installer.iss"
+          $t = [IO.File]::ReadAllText($p)
+          $t = $t -replace '#define MyAppVersion "[\d\.]+"', ('#define MyAppVersion "' + $ver + '"')
+          [IO.File]::WriteAllText($p, $t)
           Write-Host "installer version -> $ver"
 
       - name: Build installer (Inno Setup)
@@ -52,11 +51,12 @@ jobs:
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = "C:\Program Files\Inno Setup 6\ISCC.exe" }
-          & $iscc island.iss
+          if (-not (Test-Path $iscc)) { $iscc = "C:\Program Files\Inno Setup 7\ISCC.exe" }
+          & $iscc installer\installer.iss
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-installer
-          path: installer/*.exe
+          path: installer/output/*.exe
           if-no-files-found: error
