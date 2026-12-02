@@ -4,7 +4,7 @@
 ; 打包命令：ISCC.exe island.iss（Inno Setup 安装后自带命令行工具）
 
 [Setup]
-#define AppVer "0.0.5"
+#define AppVer "0.0.6"
 AppName=灵屿
 AppVersion={#AppVer}
 AppPublisher=xqsliy
