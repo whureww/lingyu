@@ -52,7 +52,7 @@ onMounted(async () => {
     </div>
 
     <div class="settings-about">
-      <span>灵动岛 v{{ version }}</span>
+      <span>灵屿 LingYu v{{ version }}</span>
     </div>
   </div>
 </template>

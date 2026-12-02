@@ -36,7 +36,7 @@ class MainActivity : Activity() {
             root.addView(this)
         }
 
-        addLabel("电脑地址（灵动岛手机卡片里显示的 IP）")
+        addLabel("电脑地址（灵屿手机卡片里显示的 IP）")
         hostInput = EditText(this).apply {
             hint = "192.168.1.100"
             setText(prefs.getString("host", ""))

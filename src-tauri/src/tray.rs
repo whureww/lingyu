@@ -6,7 +6,7 @@ use tauri::{
 use tauri_plugin_autostart::ManagerExt;
 
 pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
-    let toggle = MenuItem::with_id(app, "toggle", "显示 / 隐藏灵动岛", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", "显示 / 隐藏灵屿", true, None::<&str>)?;
     let autostart = MenuItem::with_id(app, "autostart", "开机自启：关", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&toggle, &autostart, &quit])?;
@@ -14,7 +14,7 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
 
     TrayIconBuilder::with_id("island-tray")
         .icon(app.default_window_icon().expect("no default icon").clone())
-        .tooltip("灵动岛")
+        .tooltip("灵屿")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {

@@ -1,8 +1,8 @@
 ; 灵动岛 Inno Setup 安装脚本
 ; 含 WebView2 运行时自动检测与安装（Win10 缺失时自动补装，Win11 自带会跳过）
 
-#define MyAppName "灵动岛"
-#define MyAppExe "island.exe"
+#define MyAppName "灵屿"
+#define MyAppExe "lingyu.exe"
 #define MyAppVersion "0.0.5"
 #define MyAppId "{7A1C0B5E-4F2D-4E8A-9C63-12D5A8F0E9B1}"
 
@@ -11,11 +11,11 @@ AppId={{#MyAppId}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher=xqsliy
-DefaultDirName={autopf}\island
+DefaultDirName={autopf}\LingYu
 DefaultGroupName={#MyAppName}
 UninstallDisplayName={#MyAppName}
 OutputDir=output
-OutputBaseFilename=灵动岛Setup-{#MyAppVersion}
+OutputBaseFilename=LingYuSetup-{#MyAppVersion}
 SetupIconFile=..\src-tauri\icons\icon.ico
 Compression=lzma2/max
 SolidCompression=yes
@@ -30,7 +30,7 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加图标："
 
 [Files]
-Source: "..\src-tauri\target\release\island.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\src-tauri\target\release\island.exe"; DestDir: "{app}"; DestName: "lingyu.exe"; Flags: ignoreversion
 Source: "MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]

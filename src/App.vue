@@ -337,7 +337,7 @@ onUnmounted(() => {
             <span v-if="compactMediaText" class="compact-media">
               <MarqueeText :text="compactMediaText" />
             </span>
-            <span v-else class="island-title">灵动岛</span>
+            <span v-else class="island-title">灵屿</span>
           </template>
         </div>
       </template>
@@ -345,7 +345,7 @@ onUnmounted(() => {
       <template v-else-if="island.mode === 'expanded'">
         <div class="expanded-header">
           <MascotBadge />
-          <span class="island-title">灵动岛</span>
+          <span class="island-title">灵屿</span>
           <button class="collapse-btn" @click.stop="island.collapse()">收起</button>
         </div>
         <div class="icon-grid">

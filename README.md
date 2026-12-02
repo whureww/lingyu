@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="app-icon.png" width="160" alt="灵动岛图标"/>
+<img src="app-icon.png" width="160" alt="灵屿图标"/>
 
-# 灵动岛 · Dynamic Island
+# 灵屿 · LingYu
 
 **一枚常驻 Windows 桌面顶端的胶囊形工具岛**
 
