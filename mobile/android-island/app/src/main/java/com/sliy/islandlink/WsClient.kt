@@ -5,7 +5,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,6 +17,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import kotlin.math.min
 
 object WsClient {
 
@@ -23,6 +27,12 @@ object WsClient {
     private var token: String? = null
     private var context: Context? = null
     private var batteryThread: Thread? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    // 断线自动重连：切后台被系统杀连接后按指数退避重试
+    private var lastParams: Array<Any>? = null
+    private var reconnectAttempt = 0
+    private var pairingDead = false // 配对失效（电脑重启过）后停止自动重连，等用户输入新配对码
 
     @Volatile
     var statusText: ((String) -> Unit)? = null
@@ -32,9 +42,18 @@ object WsClient {
 
     fun connect(context: Context, host: String, port: Int, code: String, deviceName: String) {
         this.context = context.applicationContext
-        val prefs = this.context!!.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-        token = prefs.getString("token", null)
+        lastParams = arrayOf(this.context!!, host, port, code, deviceName)
+        reconnectAttempt = 0
+        pairingDead = false
+        mainHandler.removeCallbacksAndMessages(null)
+        doConnect(host, port, code, deviceName)
+    }
 
+    private fun prefs(): SharedPreferences? =
+        context?.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+
+    private fun doConnect(host: String, port: Int, code: String, deviceName: String) {
+        val ctx = context ?: return
         val client = OkHttpClient.Builder()
             .pingInterval(20, TimeUnit.SECONDS)
             .build()
@@ -43,10 +62,9 @@ object WsClient {
         statusText?.invoke("连接中...")
         ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                val json = JSONObject()
-                    .put("type", "pair")
-                    .put("code", code)
-                    .put("name", deviceName)
+                // 有历史 token 直接带 token 配对（电脑端免码），否则走配对码
+                val json = JSONObject().put("type", "pair").put("name", deviceName)
+                if (code.isNotEmpty()) json.put("code", code)
                 token?.let { json.put("token", it) }
                 webSocket.send(json.toString())
                 statusText?.invoke("已连接，正在配对...")
@@ -58,20 +76,39 @@ object WsClient {
                 when (obj.optString("type")) {
                     "paired" -> {
                         token = obj.optString("token")
-                        prefs.edit().putString("token", token).apply()
+                        prefs()?.edit()?.putString("token", token)?.apply()
+                        reconnectAttempt = 0
                         statusText?.invoke("配对成功，通知转发已开启")
                     }
-                    "pair_failed" -> statusText?.invoke("配对码不正确，请在电脑端刷新后重试")
-                    // 电脑端 AI 起草的回复：复制到剪贴板并提示
-                    "reply" -> {
+                    "pair_failed" -> {
+                        // 电脑端重启过（token 已换）：停止自动重连，提示输入新配对码
+                        pairingDead = true
+                        statusText?.invoke("配对失效，请在电脑端刷新配对码后重新连接")
+                    }
+                    // 电脑端 AI 起草的回复：优先代点通知「直接回复」按钮发进会话，
+                    // 通知不支持时降级为复制到剪贴板
+                    "reply", "reply_direct" -> {
                         val text = obj.optString("text")
+                        val app = obj.optString("app")
+                        val title = obj.optString("title")
                         if (text.isNotEmpty()) {
-                            val ctx = context ?: return
-                            val cb =
-                                ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cb.setPrimaryClip(ClipData.newPlainText("island_reply", text))
-                            Toast.makeText(ctx, "已复制 AI 回复，去聊天框粘贴发送吧", Toast.LENGTH_LONG)
-                                .show()
+                            val direct =
+                                if (app.isNotEmpty()) NotifyService.directReply(app, title, text) else false
+                            if (direct) {
+                                Toast.makeText(ctx, "AI 回复已直接发送", Toast.LENGTH_LONG)
+                                    .show()
+                                send(JSONObject().put("type", "reply_result").put("ok", true))
+                            } else {
+                                val cb =
+                                    ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cb.setPrimaryClip(ClipData.newPlainText("island_reply", text))
+                                Toast.makeText(
+                                    ctx,
+                                    "该通知不支持直接回复，已复制 AI 回复，去聊天框粘贴发送吧",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                send(JSONObject().put("type", "reply_result").put("ok", false))
+                            }
                         }
                     }
                 }
@@ -80,15 +117,34 @@ object WsClient {
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 ws = null
                 stopBatteryLoop()
-                statusText?.invoke("连接失败: ${t.message}")
+                scheduleReconnect("连接失败: ${t.message}")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 ws = null
                 stopBatteryLoop()
-                statusText?.invoke("连接已断开")
+                scheduleReconnect("连接已断开")
             }
         })
+    }
+
+    /** 连接掉线后的指数退避自动重连（2s → 4s → ... → 30s） */
+    private fun scheduleReconnect(reason: String) {
+        if (pairingDead || lastParams == null) {
+            statusText?.invoke(reason)
+            return
+        }
+        if (reconnectAttempt >= 6) {
+            statusText?.invoke("$reason；自动重连失败，请手动重连")
+            return
+        }
+        val delay = min(30_000L, 2000L shl reconnectAttempt)
+        reconnectAttempt++
+        statusText?.invoke("$reason，${delay / 1000} 秒后自动重连...")
+        mainHandler.postDelayed({
+            val p = lastParams ?: return@postDelayed
+            doConnect(p[1] as String, p[2] as Int, p[3] as String, p[4] as String)
+        }, delay)
     }
 
     /** 附加 token 后发送；未连接或未配对返回 false */

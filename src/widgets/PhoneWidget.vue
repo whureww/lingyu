@@ -199,8 +199,9 @@ async function deleteFile(name: string) {
 }
 
 // ---- 生命周期 ----
-/** 让 AI 起草该通知的回复：起草完在 AI 卡片点「发到手机」回传 */
+/** 让 AI 起草该通知的回复：记录来源通知上下文，AI 卡片点「发到手机」后会直接回复进会话 */
 function aiReply(n: { app: string; title: string; text: string }) {
+  island.phoneReplyCtx = { app: n.app, title: n.title };
   island.askAi(
     `手机收到一条来自「${n.app}」的通知，标题：${n.title || "（无）"}，内容：${n.text || "（无）"}。` +
       "请帮我起草一条合适的回复，直接输出回复正文即可，不要解释。语言风格随和自然。",

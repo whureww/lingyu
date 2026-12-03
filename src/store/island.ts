@@ -356,6 +356,9 @@ export const useIslandStore = defineStore("island", () => {
     openWidget("ai");
   }
 
+  /** 手机回复上下文：点「AI 回复」时记录来源通知，AI 起草后据此直接回复进会话 */
+  const phoneReplyCtx = ref<{ app: string; title: string } | null>(null);
+
   // ---- AI 主动搭话气泡 ----
   const aiBubble = ref<AiBubble | null>(null);
   let bubbleTimer: number | undefined;
@@ -783,6 +786,7 @@ export const useIslandStore = defineStore("island", () => {
     growth,
     addGrowthPoints,
     phone,
+    phoneReplyCtx,
     showPhoneToast,
     dismissPhoneToast,
     expand,

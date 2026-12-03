@@ -40,8 +40,8 @@ class MainActivity : Activity() {
             val host = hostInput.text.toString().trim()
             val port = portInput.text.toString().trim().toIntOrNull() ?: 8787
             val code = codeInput.text.toString().trim()
-            if (host.isEmpty() || code.isEmpty()) {
-                setStatus("请填写地址和配对码")
+            if (host.isEmpty()) {
+                setStatus("请填写电脑地址")
                 return@setOnClickListener
             }
             prefs.edit()
@@ -50,6 +50,14 @@ class MainActivity : Activity() {
                 .apply()
             setStatus("连接中...")
             WsClient.connect(applicationContext, host, port, code, Build.MODEL ?: "Android")
+        }
+
+        // 回到 App 时若已保存过地址且连接已断，用历史 token 静默重连（无需重新输配对码）
+        val savedHost = prefs.getString("host", "").orEmpty()
+        if (savedHost.isNotEmpty() && !WsClient.connected) {
+            val savedPort = prefs.getString("port", "8787")?.toIntOrNull() ?: 8787
+            setStatus("连接中...")
+            WsClient.connect(applicationContext, savedHost, savedPort, "", Build.MODEL ?: "Android")
         }
 
         findViewById<Button>(R.id.btnNotif).setOnClickListener {

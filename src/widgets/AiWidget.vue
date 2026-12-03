@@ -174,14 +174,23 @@ async function decideApproval(approved: boolean) {
   }
 }
 
-/** 把 AI 最新一条回复下发手机剪贴板（搭手机心跳送达） */
+/** 把 AI 最新一条回复下发手机（搭手机心跳送达）：带通知上下文时直接回复进会话，否则降级复制剪贴板 */
 async function sendToPhone() {
   const last = [...messages.value].reverse().find((m) => m.role === "assistant");
   if (!last || !last.content.trim()) return;
+  const ctx = island.phoneReplyCtx;
   try {
-    await invoke("phone_send_text", { text: last.content.trim() });
+    await invoke("phone_send_text", {
+      text: last.content.trim(),
+      app: ctx?.app ?? "",
+      title: ctx?.title ?? "",
+    });
+    island.phoneReplyCtx = null;
     island.showAiBubble(
-      { kind: "done", text: "已发送到手机！留意手机上的复制提示，去聊天框粘贴即可" },
+      {
+        kind: "done",
+        text: "已请求发送！支持直接回复的通知会自动送进会话，不支持时手机会改为复制到剪贴板",
+      },
       10000,
     );
   } catch (e) {
