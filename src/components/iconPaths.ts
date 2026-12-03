@@ -25,6 +25,12 @@ export const ICON_PATHS: Record<string, string> = {
   timer: `<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="13" r="7.5"/><path d="M12 13V9M9.5 3h5"/></g>`,
   coffee: `<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 9.5h12v6a4.5 4.5 0 0 1-4.5 4.5H9a4.5 4.5 0 0 1-4.5-4.5z"/><path d="M16.5 10.5h1.8a2.7 2.7 0 0 1 0 5.4h-1.8M8 5.5v-2M12 5.5v-2"/></g>`,
   pause: `<g fill="currentColor"><rect x="7" y="5.5" width="3.6" height="13" rx="1.2"/><rect x="13.4" y="5.5" width="3.6" height="13" rx="1.2"/></g>`,
+  battery: `<g fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="8" width="16" height="9" rx="2"/><path d="M21.5 11v3" stroke-linecap="round"/></g><rect x="5" y="10.5" width="9" height="4" rx="1" fill="currentColor"/>`,
+  "battery-charging": `<g fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="8" width="16" height="9" rx="2"/><path d="M21.5 11v3" stroke-linecap="round"/></g><path d="M12.6 8.8 9.2 12.9h2.5l-.8 3.3 3.4-4.1h-2.5z" fill="currentColor"/>`,
+  mouse: `<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="7.5" y="3" width="9" height="18" rx="4.5"/><path d="M12 6.5v3"/></g>`,
+  keyboard: `<g fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="7" width="19" height="10" rx="2"/></g><g stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6.2 10.6h.01M9.2 10.6h.01M12.2 10.6h.01M15.2 10.6h.01M18.2 10.6h.01M6.2 13.8h.01M18.2 13.8h.01M9.8 13.8h4.4"/></g>`,
+  headset: `<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 13.5a7.5 7.5 0 0 1 15 0"/></g><g fill="currentColor"><rect x="3" y="12.5" width="3.8" height="6.5" rx="1.8"/><rect x="17.2" y="12.5" width="3.8" height="6.5" rx="1.8"/></g>`,
+  bluetooth: `<path d="M7 8.4 17 16.6 11.8 20.8V3.2L17 7.4 7 15.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`,
 };
 
 /** WMO 天气代码 → 图标键名 */

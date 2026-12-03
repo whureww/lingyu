@@ -3,6 +3,7 @@ use tauri::Emitter;
 mod adb;
 mod agent;
 mod ai;
+mod battery;
 mod capture;
 mod clipboard;
 mod commands;
@@ -102,6 +103,9 @@ pub fn run() {
             media::media_toggle_play,
             media::media_next,
             media::media_prev,
+            media::media_swap,
+            hotspot::set_secondary_visible,
+            battery::battery_status,
             phone_sync::phone_server_info,
             phone_sync::phone_refresh_code,
             phone_sync::phone_status,
@@ -127,6 +131,7 @@ pub fn run() {
             hotspot::start_hotspot(handle.clone());
             media::start_poller(handle.clone());
             phone_sync::start_server(handle.clone());
+            weather::start_location_warmup(handle.clone());
             Ok(())
         })
         .run(tauri::generate_context!())

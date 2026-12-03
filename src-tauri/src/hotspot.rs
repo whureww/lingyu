@@ -8,6 +8,12 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 /// 岛屿形态：0=收起 1=展开 2=卡片视图，由前端 set_island_mode 命令同步
 pub static ISLAND_MODE: AtomicU8 = AtomicU8::new(0);
 
+/// 副媒体挂件是否可见（compact 模式下岛体右侧），由前端 set_secondary_visible 命令同步
+pub static SEC_PENDANT_VISIBLE: AtomicU8 = AtomicU8::new(0);
+
+/// 挂件可交互区宽度（逻辑像素）：14px 间距 + 48px 挂件
+const PENDANT_EXTRA_W: f64 = 62.0;
+
 /// 各形态下岛体在窗口内的位置与尺寸（逻辑像素），与前端 CSS 保持一致
 const ISLAND_X: [f64; 3] = [130.0, 0.0, 90.0];
 const ISLAND_Y: [f64; 3] = [12.0, 12.0, 12.0];
@@ -16,6 +22,12 @@ const ISLAND_H: [f64; 3] = [48.0, 400.0, 380.0];
 
 /// 离开判定需要连续采样次数（50ms/次），防止边界抖动
 const LEAVE_STREAK: u32 = 3;
+
+/// 同步副媒体挂件可见性（挂件在岛体外，可见时需扩展非穿透热区）
+#[tauri::command]
+pub fn set_secondary_visible(visible: bool) {
+    SEC_PENDANT_VISIBLE.store(visible as u8, Ordering::Relaxed);
+}
 
 /// 热区线程：轮询光标位置，动态切换鼠标穿透，并向前端发送进入/离开事件
 pub fn start_hotspot(app: tauri::AppHandle) {
@@ -42,10 +54,16 @@ pub fn start_hotspot(app: tauri::AppHandle) {
                 continue;
             };
 
-            // 岛体在屏幕上的物理矩形
+            // 岛体在屏幕上的物理矩形（compact 模式且挂件可见时，向右扩展挂件热区）
+            let pendant_w =
+                if mode == 0 && SEC_PENDANT_VISIBLE.load(Ordering::Relaxed) == 1 {
+                    PENDANT_EXTRA_W * scale
+                } else {
+                    0.0
+                };
             let ix = pos.x as f64 + ISLAND_X[mode] * scale;
             let iy = pos.y as f64 + ISLAND_Y[mode] * scale;
-            let iw = ISLAND_W[mode] * scale;
+            let iw = ISLAND_W[mode] * scale + pendant_w;
             let ih = ISLAND_H[mode] * scale;
             let cx = pt.x as f64;
             let cy = pt.y as f64;

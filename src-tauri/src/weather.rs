@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Manager};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// 启动定位预热是否已完成（成功或确定失败），weather_fetch 据此决定快慢路径
+static LOC_WARMED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
@@ -127,42 +131,86 @@ fn reverse_name(lat: f64, lon: f64) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-/// Windows 系统定位（GPS/Wi-Fi/基站，精度远高于 IP 估算）。
-/// GetGeopositionAsync 可能长时间无结果，放独立线程等待，最多 12 秒超时。
-fn win_locate() -> Result<(f64, f64, String), String> {
-    let (tx, rx) = std::sync::mpsc::channel::<Result<(f64, f64), String>>();
-    std::thread::spawn(move || {
-        let inner = || -> Result<(f64, f64), String> {
-            use windows::Devices::Geolocation::{Geolocator, PositionAccuracy};
-            use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-            unsafe {
-                let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-                // 0x80010106 = 已按其他线程模型初始化，直接复用即可
-                if hr.is_err() && hr != windows::core::HRESULT(0x80010106u32 as i32) {
-                    return Err(format!("COM 初始化失败: {hr:?}"));
-                }
-            }
-            let locator = Geolocator::new().map_err(|e| format!("定位服务不可用: {e}"))?;
-            let _ = locator.SetDesiredAccuracy(PositionAccuracy::High);
-            let op = locator
-                .GetGeopositionAsync()
-                .map_err(|e| format!("定位请求被拒绝（检查系统「定位服务」是否开启）: {e}"))?;
-            let pos = op.join().map_err(|e| format!("系统定位失败: {e}"))?;
-            let coord = pos.Coordinate().map_err(|e| format!("定位结果异常: {e}"))?;
-            let lat = coord.Latitude().map_err(|e| e.to_string())?;
-            let lon = coord.Longitude().map_err(|e| e.to_string())?;
-            Ok((lat, lon))
-        };
-        let _ = tx.send(inner());
-    });
-    match rx.recv_timeout(std::time::Duration::from_secs(12)) {
-        Ok(Ok((lat, lon))) => {
-            let name = reverse_name(lat, lon).unwrap_or_else(|| "当前位置".to_string());
-            Ok((lat, lon, name))
+/// 单次系统定位尝试（独立 STA 线程）：先请求权限预热定位栈，再取位置
+fn win_locate_once() -> Result<(f64, f64), String> {
+    use windows::Devices::Geolocation::{Geolocator, PositionAccuracy};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // 0x80010106 = 已按其他线程模型初始化，直接复用即可
+        if hr.is_err() && hr != windows::core::HRESULT(0x80010106u32 as i32) {
+            return Err(format!("COM 初始化失败: {hr:?}"));
         }
-        Ok(Err(e)) => Err(e),
-        Err(_) => Err("系统定位超时".to_string()),
     }
+    let locator = Geolocator::new().map_err(|e| format!("定位服务不可用: {e}"))?;
+    let _ = locator.SetDesiredAccuracy(PositionAccuracy::High);
+    // 先请求权限（类级静态方法）：桌面应用无独立授权弹窗，但首次调用可预热定位栈
+    if let Ok(op) = Geolocator::RequestAccessAsync() {
+        let _ = op.join();
+    }
+    let op = locator
+        .GetGeopositionAsync()
+        .map_err(|e| format!("定位请求被拒绝（检查系统「定位服务」是否开启）: {e}"))?;
+    let pos = op.join().map_err(|e| format!("系统定位失败: {e}"))?;
+    let coord = pos.Coordinate().map_err(|e| format!("定位结果异常: {e}"))?;
+    Ok((
+        coord.Latitude().map_err(|e| e.to_string())?,
+        coord.Longitude().map_err(|e| e.to_string())?,
+    ))
+}
+
+/// Windows 系统定位（GPS/Wi-Fi/基站，精度远高于 IP 估算）。
+/// 首个定位点往往需要数十秒获取，失败自动重试一次，再失败才交给 IP 兜底
+fn win_locate() -> Result<(f64, f64, String), String> {
+    let mut last_err = String::new();
+    for _ in 0..2 {
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(f64, f64), String>>();
+        std::thread::spawn(move || {
+            let _ = tx.send(win_locate_once());
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(15)) {
+            Ok(Ok((lat, lon))) => {
+                let name = reverse_name(lat, lon).unwrap_or_else(|| "当前位置".to_string());
+                return Ok((lat, lon, name));
+            }
+            Ok(Err(e)) => last_err = e,
+            Err(_) => last_err = "系统定位超时".to_string(),
+        }
+    }
+    Err(last_err)
+}
+
+/// 启动时后台预热定位：提前请求权限并获取首个定位点写入缓存，
+/// 让「启动即显示精确定位的天气」成为可能。重试 3 次提高成功率。
+pub fn start_location_warmup(app: AppHandle) {
+    std::thread::spawn(move || {
+        let cfg0 = load_config(&app);
+        // 手动城市模式或已有坐标缓存：无需预热
+        if !cfg0.city.trim().is_empty() || cfg0.lat != 0.0 || cfg0.lon != 0.0 {
+            LOC_WARMED.store(true, Ordering::Relaxed);
+            return;
+        }
+        let mut located: Option<(f64, f64)> = None;
+        for attempt in 0..3 {
+            if let Ok((lat, lon)) = win_locate_once() {
+                located = Some((lat, lon));
+                break;
+            }
+            // 定位栈冷启动慢，失败后间隔重试
+            std::thread::sleep(std::time::Duration::from_secs(2 * (attempt + 1)));
+        }
+        LOC_WARMED.store(true, Ordering::Relaxed);
+        if let Some((lat, lon)) = located {
+            let mut cfg = load_config(&app);
+            if cfg.city.trim().is_empty() {
+                cfg.lat = lat;
+                cfg.lon = lon;
+                cfg.loc_name = reverse_name(lat, lon).unwrap_or_else(|| "当前位置".to_string());
+                save_config(&app, &cfg);
+                let _ = app.emit("location-warmed", ());
+            }
+        }
+    });
 }
 
 /// IP 自动定位：ip-api（HTTP）优先，ipapi.co（HTTPS）兜底，仅作系统定位失败后的降级方案
@@ -226,11 +274,15 @@ pub async fn weather_fetch(app: AppHandle) -> Result<WeatherNow, String> {
 fn weather_fetch_blocking(app: &AppHandle) -> Result<WeatherNow, String> {
     let mut cfg = load_config(app);
     let (lat, lon, name) = if cfg.city.trim().is_empty() {
-        // 自动定位：有坐标缓存直接用；否则优先 Windows 系统定位（GPS/Wi-Fi，精确到街道级），
-        // 失败（定位服务关闭/超时）才退回 IP 估算
+        // 自动定位：有坐标缓存直接用
         if cfg.lat != 0.0 || cfg.lon != 0.0 {
             (cfg.lat, cfg.lon, cfg.loc_name.clone())
+        } else if !LOC_WARMED.load(Ordering::Relaxed) {
+            // 启动预热还在进行：先用 IP 秒出天气（不写缓存），
+            // 预热拿到精确定位后会发 location-warmed 事件触发刷新
+            ip_locate()?
         } else {
+            // 预热已结束但没拿到坐标：用户主动刷新时再试系统定位，失败退回 IP
             let (lat, lon, name) = win_locate().or_else(|_| ip_locate())?;
             cfg.lat = lat;
             cfg.lon = lon;

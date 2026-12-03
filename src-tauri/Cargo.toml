@@ -1,6 +1,6 @@
 [package]
 name = "island"
-version = "0.0.6"
+version = "0.0.7"
 description = "灵屿 LingYu - Windows 桌面顶端的常驻小岛"
 authors = ["xqsliy"]
 edition = "2024"
@@ -32,6 +32,7 @@ base64 = "0.22"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 chrono = "0.4"
 winreg = "0.55"
+wmi = "0.14"
 windows = { version = "0.62", features = [
     "Foundation",
     "Devices_Geolocation",
@@ -42,6 +43,12 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_SystemInformation",
+    "Win32_UI_Shell",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Power",
+    "Win32_Graphics_Dwm",
     "Media_Control",
     "Media_Playback",
     "Storage_Streams",

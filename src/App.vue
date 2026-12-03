@@ -63,10 +63,11 @@ const compactArtUrl = computed(() => {
   return `data:image/png;base64,${island.artBase64}`;
 });
 
-// 收起态文字：音乐（能匹配到歌词）显示实时歌词，视频/无歌词显示名称
+// 收起态文字：音乐（能匹配到歌词）显示实时歌词，视频/无歌词显示名称。
+// 媒体暂停时不占用收起态（双媒体都暂停时回落到天气/默认标题）
 const compactMediaText = computed(() => {
   const m = island.media;
-  if (!m || !m.title) return "";
+  if (!m || !m.title || !m.playing) return "";
   if (island.currentLyric) return island.currentLyric;
   return `${m.title} · ${m.artist || m.app}`;
 });
@@ -94,6 +95,35 @@ const compactWeatherText = computed(() => {
   if (!w || compactMediaText.value) return "";
   return `${Math.round(w.temp)}° ${w.city}`;
 });
+
+// ---- 电量显示（空载时在天气两侧；多个蓝牙设备轮播）----
+const batteryTick = ref(0);
+window.setInterval(() => {
+  batteryTick.value += 1;
+}, 4000);
+const laptopBattery = computed(() => island.batteries.find((b) => b.isInternal) ?? null);
+const btBatteries = computed(() => island.batteries.filter((b) => !b.isInternal));
+// 左槽：笔记本电量优先；没有笔记本（台式机）则轮播蓝牙设备
+const leftBattery = computed(() => {
+  if (laptopBattery.value) return laptopBattery.value;
+  const bt = btBatteries.value;
+  return bt.length ? bt[batteryTick.value % bt.length] : null;
+});
+// 右槽：蓝牙设备轮播（与左槽错开相位）
+const rightBattery = computed(() => {
+  const bt = btBatteries.value;
+  if (!bt.length) return null;
+  const off = laptopBattery.value ? 0 : 1;
+  return bt[(batteryTick.value + off) % bt.length];
+});
+/** 按设备名推断图标 */
+function deviceIcon(b: { name: string }): string {
+  const n = b.name.toLowerCase();
+  if (/mouse|鼠标/.test(n)) return "mouse";
+  if (/keyboard|键盘/.test(n)) return "keyboard";
+  if (/headset|headphone|耳麦|耳机/.test(n)) return "headset";
+  return "bluetooth";
+}
 
 /** 点击剪贴板提示条：链接直接打开，其余仅关闭 */
 function onClipToastClick() {
@@ -211,7 +241,14 @@ let unlistenShortcutClip: UnlistenFn | undefined;
 let unlistenMedia: UnlistenFn | undefined;
 let unlistenClipSniff: UnlistenFn | undefined;
 let unlistenApproval: UnlistenFn | undefined;
+let unlistenSecondary: UnlistenFn | undefined;
+let unlistenWarmed: UnlistenFn | undefined;
 const lyricsWindow = isLyricsWindow;
+
+const secArtUrl = computed(() => {
+  const m = island.secondaryMedia;
+  return m && m.hasArt && m.artBase64 ? `data:image/png;base64,${m.artBase64}` : "";
+});
 
 /** 判断拖拽位置是否落在 AI 形象上（物理坐标 → 逻辑坐标后命中检测） */
 async function isOverMascot(pos: { x: number; y: number }) {
@@ -259,6 +296,14 @@ onMounted(async () => {
       island.openWidget("ai");
     },
   );
+  // 定位预热完成：后台已把精确坐标写入缓存，刷新天气立即可用
+  unlistenWarmed = await listen("location-warmed", () => {
+    void island.refreshWeather();
+  });
+  // 副媒体：灵动岛旁圆形挂件的封面/状态
+  unlistenSecondary = await listen("secondary-media", (e) => {
+    island.secondaryMedia = e.payload as never;
+  });
   // 拖文件：落在 AI 形象上 = 投喂（吞下后交给 AI 总结）；否则用系统默认程序打开
   unlistenDrop = await getCurrentWebviewWindow().onDragDropEvent((event) => {
     const payload = event.payload;
@@ -287,6 +332,8 @@ onUnmounted(() => {
   unlistenMedia?.();
   unlistenClipSniff?.();
   unlistenApproval?.();
+  unlistenWarmed?.();
+  unlistenSecondary?.();
 });
 </script>
 
@@ -325,19 +372,34 @@ onUnmounted(() => {
               {{ compactPomoText }}
             </span>
           </template>
-          <template v-else-if="compactWeatherText">
-            <span class="compact-weather">
+          <!-- 播放中的媒体：跳动条 + 封面 + 文字/歌词 -->
+          <template v-else-if="compactMediaText">
+            <span class="eq"><i /><i /><i /><i /></span>
+            <img v-if="compactArtUrl" class="compact-art" :src="compactArtUrl" alt="" />
+            <span class="compact-media">
+              <MarqueeText :text="compactMediaText" />
+            </span>
+          </template>
+          <!-- 空载：电量显示在天气两侧（无天气则并排居中），多设备轮播 -->
+          <template v-else-if="leftBattery || rightBattery || compactWeatherText">
+            <span v-if="leftBattery" class="compact-battery" :title="leftBattery.name">
+              <SvgIcon
+                :icon="leftBattery.isInternal && leftBattery.charging ? 'battery-charging' : leftBattery.isInternal ? 'battery' : deviceIcon(leftBattery)"
+                :size="14"
+              />
+              {{ leftBattery.percentage }}%
+            </span>
+            <span v-if="compactWeatherText" class="compact-weather">
               <SvgIcon :icon="weatherIcon" :size="16" />
               {{ compactWeatherText }}
             </span>
+            <span v-if="rightBattery" class="compact-battery" :title="rightBattery.name">
+              <SvgIcon :icon="deviceIcon(rightBattery)" :size="14" />
+              {{ rightBattery.percentage }}%
+            </span>
           </template>
           <template v-else>
-            <span v-if="island.media?.playing" class="eq"><i /><i /><i /><i /></span>
-            <img v-if="compactArtUrl" class="compact-art" :src="compactArtUrl" alt="" />
-            <span v-if="compactMediaText" class="compact-media">
-              <MarqueeText :text="compactMediaText" />
-            </span>
-            <span v-else class="island-title">灵屿</span>
+            <span class="island-title">灵屿</span>
           </template>
         </div>
       </template>
@@ -406,6 +468,24 @@ onUnmounted(() => {
       </template>
     </div>
     </div>
+
+    <!-- 副媒体圆形挂件：后台媒体封面（与岛体分离/融合的水滴过渡） -->
+    <transition name="sec-liquid">
+      <button
+        v-if="island.mode === 'compact' && island.secondaryMedia && island.secondaryMedia.title"
+        :key="`${island.secondaryMedia.app}|${island.secondaryMedia.title}`"
+        class="sec-media"
+        :class="{ 'is-paused': !island.secondaryMedia.playing }"
+        :title="`${island.secondaryMedia.title}${island.secondaryMedia.artist ? ' · ' + island.secondaryMedia.artist : ''}（点击打开应用并互换主副媒体）`"
+        @click.stop="island.swapMedia()"
+      >
+        <img v-if="secArtUrl" :src="secArtUrl" alt="" />
+        <span v-else class="sec-fallback">{{ (island.secondaryMedia.app || "L").slice(0, 1).toUpperCase() }}</span>
+        <span v-if="!island.secondaryMedia.playing" class="sec-paused">
+          <SvgIcon icon="pause" :size="10" />
+        </span>
+      </button>
+    </transition>
 
     <!-- AI 主动搭话气泡（悬浮在岛体下方，窗口透明区域） -->
     <transition name="bubble">

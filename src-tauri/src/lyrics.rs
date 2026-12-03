@@ -62,7 +62,7 @@ fn try_search(
     client: &reqwest::blocking::Client,
     base: &str,
     query: &str,
-) -> Result<Option<(u64, u64)>, String> {
+) -> Result<Option<(u64, u64, String)>, String> {
     let resp = client
         .get(base)
         .query(&[
@@ -85,14 +85,29 @@ fn try_search(
         Some(s) => {
             let id = s.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
             let dur = s.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
+            let name = s
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
             if id > 0 {
-                Ok(Some((id, dur)))
+                Ok(Some((id, dur, name)))
             } else {
                 Ok(None)
             }
         }
         None => Ok(None),
     }
+}
+
+/// 校验搜索到的歌曲名与请求曲名是否相符，防止视频标题误匹配出无关歌词
+fn name_matches(song_name: &str, req_title: &str) -> bool {
+    let s = clean_text(song_name).to_lowercase();
+    let t = clean_text(req_title).to_lowercase();
+    if s.is_empty() || t.is_empty() {
+        return false;
+    }
+    s.contains(&t) || t.contains(&s)
 }
 
 fn fetch_lyric(
@@ -177,13 +192,57 @@ fn resolve(
                     continue;
                 }
             };
-            let (song_id, dur_from_search) = song;
+            let (song_id, dur_from_search, song_name) = song;
+            if !name_matches(&song_name, title) {
+                last_err = format!("搜索结果「{song_name}」与曲名不符");
+                continue;
+            }
             let lrc = fetch_lyric(client, song_id)?;
             let art = fetch_cover(client, song_id);
             return Ok((lrc, dur_from_search, art));
         }
     }
     Err(last_err)
+}
+
+/// 副媒体封面兜底：查缓存/搜索返回专辑封面 base64（不拉歌词，SMTC 缩略图缺失时用）
+pub fn cover_fetch(title: &str, artist: &str) -> String {
+    if title.trim().is_empty() {
+        return String::new();
+    }
+    let key = format!("{title}|{artist}");
+    if let Some(hit) = CACHE.lock().unwrap().iter().find(|entry| entry.0 == key) {
+        return hit.3.clone();
+    }
+
+    let client = match reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return String::new(),
+    };
+    let ct = clean_text(title);
+    let ca = clean_text(&primary_artist(artist));
+    let mut queries: Vec<String> = Vec::new();
+    if !ct.is_empty() && !ca.is_empty() {
+        queries.push(format!("{ct} {ca}"));
+    }
+    if !ct.is_empty() {
+        queries.push(ct.clone());
+    }
+    for q in &queries {
+        for base in SEARCH_APIS {
+            let Ok(Some((song_id, _, _))) = try_search(&client, base, q) else {
+                continue;
+            };
+            let art = fetch_cover(&client, song_id);
+            if !art.is_empty() {
+                return art;
+            }
+        }
+    }
+    String::new()
 }
 
 /// 匹配 LRC 歌词 + 歌曲时长 + 专辑封面，带内存缓存

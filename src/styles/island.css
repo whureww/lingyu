@@ -667,6 +667,21 @@ body,
   border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
+.compact-battery {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 0 9px;
+  height: 26px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #d9d9ea;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.compact-battery .svg-icon { color: #9fe8c7; }
+
 /* ---------- 展开态 ---------- */
 .expanded-header {
   display: flex;
@@ -2283,5 +2298,94 @@ body,
   }
   50% {
     opacity: 1;
+  }
+}
+
+/* ---------- 副媒体圆形挂件（与岛体同高，水滴式分离/融合过渡） ---------- */
+.sec-media {
+  position: absolute;
+  left: calc(100% + 14px);
+  top: 0;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid #b993f9;
+  background: rgba(16, 16, 20, 0.85);
+  cursor: pointer;
+  padding: 0;
+  box-shadow: 0 6px 16px rgba(16, 16, 20, 0.45);
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+.sec-media:hover { transform: scale(1.1); }
+.sec-media:active { transform: scale(0.95); }
+.sec-media img {
+  width: 100%; height: 100%; object-fit: cover; display: block;
+  /* 副媒体在播时封面原地旋转（唱片效果），暂停时同步停住 */
+  animation: sec-spin 9s linear infinite;
+}
+.sec-media.is-paused img { animation-play-state: paused; }
+@keyframes sec-spin {
+  to { transform: rotate(360deg); }
+}
+.sec-fallback {
+  display: flex; align-items: center; justify-content: center;
+  width: 100%; height: 100%;
+  color: #ffb3d0; font-weight: 700; font-size: 20px;
+}
+.sec-paused {
+  position: absolute; right: 1px; bottom: 1px;
+  width: 16px; height: 16px; border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex; align-items: center; justify-content: center;
+  color: #e8e8ee;
+}
+/* 从岛里“分出来”：像水滴一样从岛体右缘被挤出、回弹落位（与旧的融合同时进行，液体交叉） */
+.sec-liquid-enter-active {
+  animation: sec-drop 0.55s cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+/* “融合”回岛里：先拉长再缩回、模糊消散 */
+.sec-liquid-leave-active {
+  animation: sec-merge 0.4s cubic-bezier(0.45, 0, 0.55, 1) forwards;
+}
+@keyframes sec-drop {
+  0% {
+    opacity: 0;
+    transform: translateX(-62px) scale(0.25);
+    filter: blur(5px);
+    border-radius: 46% 54% 52% 48%;
+  }
+  60% {
+    opacity: 1;
+    transform: translateX(4px) scale(1.1);
+    filter: blur(0);
+    border-radius: 40% 60% 55% 45%;
+  }
+  80% {
+    transform: translateX(-2px) scale(0.94);
+    border-radius: 47% 53% 56% 44%;
+  }
+  100% {
+    transform: translateX(0) scale(1);
+    border-radius: 50%;
+  }
+}
+@keyframes sec-merge {
+  0% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+    filter: blur(0);
+    border-radius: 50%;
+  }
+  45% {
+    opacity: 0.9;
+    transform: translateX(-40px) scale(0.5, 0.75);
+    border-radius: 44% 56% 50% 50%;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(-62px) scale(0.2);
+    filter: blur(5px);
+    border-radius: 50%;
   }
 }

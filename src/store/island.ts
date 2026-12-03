@@ -26,6 +26,16 @@ export interface MediaInfo {
 
 export type AiState = "idle" | "listening" | "thinking";
 
+/** 副媒体：主会话之外的另一路媒体，展示在灵动岛旁的圆形挂件里 */
+export interface SecondaryMediaInfo {
+  title: string;
+  artist: string;
+  app: string;
+  playing: boolean;
+  hasArt: boolean;
+  artBase64: string;
+}
+
 /** AI 形象的心情，由番茄钟 / 气泡 / 投喂状态推导 */
 export type MascotMood = "idle" | "urgent" | "yawn" | "celebrate" | "eat" | "curious" | "dance";
 
@@ -47,6 +57,14 @@ export interface WeatherInfo {
   is_day: number;
   t_max: number;
   t_min: number;
+}
+
+/** 电量信息（笔记本内置电池 / 蓝牙无线设备） */
+export interface BatteryInfo {
+  name: string;
+  percentage: number;
+  charging: boolean;
+  isInternal: boolean;
 }
 
 /** 剪贴板嗅探出的内容类型 */
@@ -161,6 +179,21 @@ export const useIslandStore = defineStore("island", () => {
 
   // ---- 媒体 ----
   const media = ref<MediaInfo | null>(null);
+  /** 副媒体（主会话之外的另一路），null 表示没有第二路 */
+  const secondaryMedia = ref<SecondaryMediaInfo | null>(null);
+
+  /** 主副媒体互换：打开副媒体应用窗口，把副媒体钉为主会话（岛里显示），原主会话进入挂件 */
+  function swapMedia() {
+    void invoke("media_swap");
+  }
+  // 同步挂件可见性给 Rust 热区线程：挂件在岛体外，可见时需扩展非穿透区域才能点击
+  watch(
+    () => secondaryMedia.value?.title ?? "",
+    (title) => {
+      void invoke("set_secondary_visible", { visible: title.length > 0 });
+    },
+    { immediate: true },
+  );
   const artBase64 = ref("");
   const currentLyric = ref("");
   const currentLyricNext = ref("");
@@ -202,9 +235,11 @@ export const useIslandStore = defineStore("island", () => {
   );
 
   // 曲目变化：拉歌词 + 时长 + 专辑图兜底，重置估算计时
+  let lyricFetchSeq = 0;
   watch(
     () => [media.value?.title, media.value?.artist] as const,
     async ([title, artist]) => {
+      const seq = ++lyricFetchSeq;
       lyrics.value = [];
       lyricIndex.value = -1;
       currentLyric.value = "";
@@ -221,10 +256,13 @@ export const useIslandStore = defineStore("island", () => {
           "lyrics_fetch",
           { title, artist: artist ?? "" },
         );
+        // 曲目已切换（主副媒体快速互换），丢弃过期歌词
+        if (seq !== lyricFetchSeq) return;
         lyrics.value = parseLrc(res.lrc);
         lyricDuration.value = res.durationMs;
         if (res.artBase64) artBase64.value = res.artBase64;
       } catch (e) {
+        if (seq !== lyricFetchSeq) return;
         lyrics.value = [];
         lyricDuration.value = 0;
         lyricError.value = String(e);
@@ -416,6 +454,22 @@ export const useIslandStore = defineStore("island", () => {
   if (getCurrentWebviewWindow().label === "main") {
     void refreshWeather().then(dailyGreeting);
     window.setInterval(() => void refreshWeather(), 30 * 60000);
+  }
+
+  // ---- 电量：笔记本电池 + 蓝牙设备，空载时显示在岛体天气两侧 ----
+  const batteries = ref<BatteryInfo[]>([]);
+
+  async function refreshBatteries() {
+    try {
+      batteries.value = await invoke<BatteryInfo[]>("battery_status");
+    } catch {
+      // WMI/COM 偶发失败时保留上次结果
+    }
+  }
+
+  if (getCurrentWebviewWindow().label === "main") {
+    void refreshBatteries();
+    window.setInterval(() => void refreshBatteries(), 30000);
   }
 
   // ---- 团子养成：成长值换等级，等级解锁配饰 ----
@@ -674,6 +728,8 @@ export const useIslandStore = defineStore("island", () => {
     widgets,
     pendingScreenshot,
     media,
+    secondaryMedia,
+    swapMedia,
     artBase64,
     currentLyric,
     currentLyricNext,
@@ -706,6 +762,7 @@ export const useIslandStore = defineStore("island", () => {
     pomoSkip,
     weather,
     refreshWeather,
+    batteries,
     clipToast,
     onClipboardText,
     dismissClipToast,
