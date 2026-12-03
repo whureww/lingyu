@@ -3,14 +3,12 @@ package com.sliy.islandlink
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.os.BatteryManager
+import android.content.res.ColorStateList
 import android.os.Build
 import android.os.Bundle
-import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
-import android.widget.LinearLayout
 import android.widget.TextView
 
 class MainActivity : Activity() {
@@ -18,87 +16,55 @@ class MainActivity : Activity() {
     private lateinit var hostInput: EditText
     private lateinit var portInput: EditText
     private lateinit var codeInput: EditText
-    private lateinit var statusView: TextView
+    private lateinit var statusDot: View
+    private lateinit var statusText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
 
         val prefs = getSharedPreferences("island_link", Context.MODE_PRIVATE)
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 64, 48, 48)
-        }
+        hostInput = findViewById(R.id.hostInput)
+        portInput = findViewById(R.id.portInput)
+        codeInput = findViewById(R.id.codeInput)
+        statusDot = findViewById(R.id.statusDot)
+        statusText = findViewById(R.id.statusText)
 
-        fun addLabel(text: String): TextView = TextView(this@MainActivity).apply {
-            this.text = text
-            setPadding(0, 24, 0, 8)
-            root.addView(this)
-        }
+        hostInput.setText(prefs.getString("host", ""))
+        portInput.setText(prefs.getString("port", "8787"))
 
-        addLabel("电脑地址（灵屿手机卡片里显示的 IP）")
-        hostInput = EditText(this).apply {
-            hint = "192.168.1.100"
-            setText(prefs.getString("host", ""))
-            root.addView(this)
-        }
-
-        addLabel("端口")
-        portInput = EditText(this).apply {
-            hint = "8787"
-            setText(prefs.getString("port", "8787"))
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            root.addView(this)
-        }
-
-        addLabel("配对码")
-        codeInput = EditText(this).apply {
-            hint = "6 位数字"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            root.addView(this)
-        }
-
-        val connectBtn = Button(this).apply {
-            text = "连接并配对"
-            setOnClickListener {
-                val host = hostInput.text.toString().trim()
-                val port = portInput.text.toString().trim().toIntOrNull() ?: 8787
-                val code = codeInput.text.toString().trim()
-                if (host.isEmpty() || code.isEmpty()) {
-                    setStatus("请填写地址和配对码")
-                    return@setOnClickListener
-                }
-                prefs.edit()
-                    .putString("host", host)
-                    .putString("port", port.toString())
-                    .apply()
-                setStatus("连接中...")
-                WsClient.connect(applicationContext, host, port, code, Build.MODEL ?: "Android")
+        findViewById<Button>(R.id.btnConnect).setOnClickListener {
+            val host = hostInput.text.toString().trim()
+            val port = portInput.text.toString().trim().toIntOrNull() ?: 8787
+            val code = codeInput.text.toString().trim()
+            if (host.isEmpty() || code.isEmpty()) {
+                setStatus("请填写地址和配对码")
+                return@setOnClickListener
             }
-            root.addView(this)
+            prefs.edit()
+                .putString("host", host)
+                .putString("port", port.toString())
+                .apply()
+            setStatus("连接中...")
+            WsClient.connect(applicationContext, host, port, code, Build.MODEL ?: "Android")
         }
 
-        val notifBtn = Button(this).apply {
-            text = "打开通知读取权限设置"
-            setOnClickListener {
-                startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
-            }
-            root.addView(this)
+        findViewById<Button>(R.id.btnNotif).setOnClickListener {
+            startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
         }
-
-        statusView = TextView(this).apply {
-            setPadding(0, 40, 0, 0)
-            gravity = Gravity.CENTER
-            root.addView(this)
-        }
-
-        setContentView(root)
 
         WsClient.statusText = { s -> runOnUiThread { setStatus(s) } }
         setStatus(if (WsClient.connected) "已连接" else "未连接")
     }
 
     private fun setStatus(text: String) {
-        statusView.text = text
+        statusText.text = text
+        val color = when {
+            text.contains("已连接") || text.contains("成功") -> 0xFF3FBF8F.toInt()
+            text.contains("连接中") || text.contains("配对") -> 0xFFF5A623.toInt()
+            else -> 0xFFC9B2BC.toInt()
+        }
+        statusDot.backgroundTintList = ColorStateList.valueOf(color)
     }
 }

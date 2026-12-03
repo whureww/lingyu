@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand">#F2678C</color>
+    <color name="brand_deep">#D4557E</color>
+    <color name="brand_soft">#FF9DB6</color>
+    <color name="text_main">#43242F</color>
+    <color name="text_sub">#A98794</color>
+    <color name="bg_top">#FFF7F4</color>
+    <color name="bg_bottom">#FFE9F0</color>
+    <color name="field_bg">#FBF3F6</color>
+    <color name="field_stroke">#F3E1E8</color>
+    <color name="card_stroke">#F6E4EA</color>
+    <color name="white">#FFFFFF</color>
+</resources>
