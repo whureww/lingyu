@@ -7,7 +7,13 @@ use tauri_plugin_autostart::ManagerExt;
 
 pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     let toggle = MenuItem::with_id(app, "toggle", "显示 / 隐藏灵屿", true, None::<&str>)?;
-    let autostart = MenuItem::with_id(app, "autostart", "开机自启：关", true, None::<&str>)?;
+    // 初始文字按真实状态显示，避免重启程序后菜单永远显示「关」
+    let autostart_text = if app.autolaunch().is_enabled().unwrap_or(false) {
+        "开机自启：开"
+    } else {
+        "开机自启：关"
+    };
+    let autostart = MenuItem::with_id(app, "autostart", autostart_text, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&toggle, &autostart, &quit])?;
     let autostart_item = autostart.clone();
@@ -20,17 +26,12 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "toggle" => toggle_window(app),
             "autostart" => {
-                let manager = app.autolaunch();
-                let enabled = manager.is_enabled().unwrap_or(false);
-                let _ = if enabled {
-                    manager.disable()
-                } else {
-                    manager.enable()
-                };
+                let enabled = !app.autolaunch().is_enabled().unwrap_or(false);
+                crate::commands::set_autostart(app, enabled);
                 let _ = autostart_item.set_text(if enabled {
-                    "开机自启：关"
-                } else {
                     "开机自启：开"
+                } else {
+                    "开机自启：关"
                 });
             }
             "quit" => app.exit(0),

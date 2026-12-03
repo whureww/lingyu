@@ -132,6 +132,7 @@ pub fn run() {
             media::start_poller(handle.clone());
             phone_sync::start_server(handle.clone());
             weather::start_location_warmup(handle.clone());
+            commands::autostart_selfheal(&handle);
             Ok(())
         })
         .run(tauri::generate_context!())

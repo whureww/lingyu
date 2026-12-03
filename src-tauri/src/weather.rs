@@ -305,30 +305,121 @@ fn weather_fetch_blocking(app: &AppHandle) -> Result<WeatherNow, String> {
         }
     };
 
-    // 坐标解析失败一次不影响：再试一次（网络抖动）
-    let fetch = |lat: f64, lon: f64| -> Result<WeatherNow, String> {
-        let url = format!(
-            "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}\
-             &current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m\
-             &daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto"
-        );
-        let resp = client()?.get(&url).send().map_err(|e| e.to_string())?;
-        let value: Value = resp.json().map_err(|e| e.to_string())?;
-        let cur = &value["current"];
-        Ok(WeatherNow {
-            city: name.clone(),
-            temp: cur["temperature_2m"].as_f64().unwrap_or(0.0),
-            feels: cur["apparent_temperature"].as_f64().unwrap_or(0.0),
-            humidity: cur["relative_humidity_2m"].as_f64().unwrap_or(0.0),
-            wind: cur["wind_speed_10m"].as_f64().unwrap_or(0.0),
-            code: cur["weather_code"].as_u64().unwrap_or(0) as u32,
-            is_day: cur["is_day"].as_u64().unwrap_or(1) as u32,
-            t_max: value.pointer("/daily/temperature_2m_max/0").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            t_min: value.pointer("/daily/temperature_2m_min/0").and_then(|v| v.as_f64()).unwrap_or(0.0),
-        })
-    };
-    match fetch(lat, lon) {
-        Ok(w) => Ok(w),
-        Err(_) => fetch(lat, lon),
+    // Open-Meteo 主源：重试一次抗抖动；两次都失败（如被网络环境间歇性阻断）
+    // 落到 wttr.in 备用源，保证启动总能拿到天气
+    fetch_open_meteo(lat, lon, &name)
+        .or_else(|_| fetch_open_meteo(lat, lon, &name))
+        .or_else(|_| fetch_wttr(lat, lon, &name))
+}
+
+/// Open-Meteo 当前天气
+fn fetch_open_meteo(lat: f64, lon: f64, name: &str) -> Result<WeatherNow, String> {
+    let url = format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}\
+         &current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m\
+         &daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto"
+    );
+    let resp = client()?.get(&url).send().map_err(|e| e.to_string())?;
+    let value: Value = resp.json().map_err(|e| e.to_string())?;
+    let cur = &value["current"];
+    Ok(WeatherNow {
+        city: name.to_string(),
+        temp: cur["temperature_2m"].as_f64().unwrap_or(0.0),
+        feels: cur["apparent_temperature"].as_f64().unwrap_or(0.0),
+        humidity: cur["relative_humidity_2m"].as_f64().unwrap_or(0.0),
+        wind: cur["wind_speed_10m"].as_f64().unwrap_or(0.0),
+        code: cur["weather_code"].as_u64().unwrap_or(0) as u32,
+        is_day: cur["is_day"].as_u64().unwrap_or(1) as u32,
+        t_max: value.pointer("/daily/temperature_2m_max/0").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        t_min: value.pointer("/daily/temperature_2m_min/0").and_then(|v| v.as_f64()).unwrap_or(0.0),
+    })
+}
+
+/// wttr.in 备用源（format=j1 数值字段是字符串）。weatherCode 是 Met Office 码，需转 WMO
+fn fetch_wttr(lat: f64, lon: f64, name: &str) -> Result<WeatherNow, String> {
+    let url = format!("https://wttr.in/{lat:.4},{lon:.4}?format=j1");
+    let resp = client()?.get(&url).send().map_err(|e| e.to_string())?;
+    let value: Value = resp.json().map_err(|e| e.to_string())?;
+    let cur = value
+        .pointer("/current_condition/0")
+        .ok_or("wttr 响应缺少当前数据")?;
+    let day = value.pointer("/weather/0").cloned().unwrap_or(Value::Null);
+    let num = |v: &Value, key: &str| v[key].as_str().and_then(|s| s.parse::<f64>().ok());
+    Ok(WeatherNow {
+        city: name.to_string(),
+        temp: num(cur, "temp_C").unwrap_or(0.0),
+        feels: num(cur, "FeelsLikeC").unwrap_or(0.0),
+        humidity: num(cur, "humidity").unwrap_or(0.0),
+        wind: num(cur, "windspeedKmph").unwrap_or(0.0),
+        code: cur["weatherCode"]
+            .as_str()
+            .and_then(|s| s.parse::<u32>().ok())
+            .map(wttr_to_wmo)
+            .unwrap_or(3),
+        is_day: wttr_is_day(&day),
+        t_max: num(&day, "maxtempC").unwrap_or(0.0),
+        t_min: num(&day, "mintempC").unwrap_or(0.0),
+    })
+}
+
+/// wttr.in（Met Office）天气码 → WMO 码
+fn wttr_to_wmo(c: u32) -> u32 {
+    match c {
+        113 => 0,   // 晴
+        116 => 2,   // 少云
+        119 | 122 => 3, // 阴
+        143 | 248 => 45, // 雾
+        260 => 48,  // 冻雾
+        263 | 266 => 51, // 毛毛雨
+        281 | 284 => 56, // 冻毛毛雨
+        176 | 293 | 296 => 61, // 小雨
+        299 | 302 => 63, // 中雨
+        305 | 308 => 65, // 大雨
+        311 => 66,  // 冻雨
+        314 => 67,
+        179 | 323 | 326 | 329 | 332 | 368 => 71, // 小雪
+        182 | 317 | 320 | 362 | 365 => 68, // 雨夹雪
+        227 | 230 | 335 | 338 | 371 => 75, // 大雪
+        350 | 374 | 377 => 77, // 冰粒
+        353 => 80,  // 阵雨
+        356 => 81,
+        359 => 82,
+        368 => 85,  // 阵雪
+        386 => 95,  // 雷阵雨
+        389 => 95,
+        392 | 395 => 96, // 雷伴雪
+        _ => 3,
     }
+}
+
+/// wttr.in 无 is_day 字段：用日出/日落时间与当前本地时间比较判断昼夜
+fn wttr_is_day(day: &Value) -> u32 {
+    let parse_hm = |s: &str| -> Option<(u32, u32)> {
+        let s = s.trim();
+        let (hm, pm) = if let Some(rest) = s.strip_suffix(" PM") {
+            (rest, true)
+        } else if let Some(rest) = s.strip_suffix(" AM") {
+            (rest, false)
+        } else {
+            (s, false)
+        };
+        let mut it = hm.trim().split(':');
+        let h: u32 = it.next()?.parse().ok()?;
+        let m: u32 = it.next()?.parse().ok()?;
+        let h = if pm && h < 12 { h + 12 } else { h };
+        Some((h, m))
+    };
+    let astro = &day["astronomy"][0];
+    let (Some(rise), Some(set)) = (
+        astro["sunrise"].as_str().and_then(parse_hm),
+        astro["sunset"].as_str().and_then(parse_hm),
+    ) else {
+        return 1;
+    };
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    let now_m = now.hour() * 60 + now.minute();
+    let rise_m = rise.0 * 60 + rise.1;
+    let set_m = set.0 * 60 + set.1;
+    (now_m >= rise_m && now_m < set_m) as u32
 }
