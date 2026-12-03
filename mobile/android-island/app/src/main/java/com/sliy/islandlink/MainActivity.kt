@@ -18,6 +18,7 @@ class MainActivity : Activity() {
     private lateinit var codeInput: EditText
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
+    private lateinit var listenState: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -30,6 +31,7 @@ class MainActivity : Activity() {
         codeInput = findViewById(R.id.codeInput)
         statusDot = findViewById(R.id.statusDot)
         statusText = findViewById(R.id.statusText)
+        listenState = findViewById(R.id.listenState)
 
         hostInput.setText(prefs.getString("host", ""))
         portInput.setText(prefs.getString("port", "8787"))
@@ -56,6 +58,25 @@ class MainActivity : Activity() {
 
         WsClient.statusText = { s -> runOnUiThread { setStatus(s) } }
         setStatus(if (WsClient.connected) "已连接" else "未连接")
+        refreshListenState()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshListenState()
+    }
+
+    /** 显示通知监听服务的真实绑定状态：授权给了不代表服务已连上 */
+    private fun refreshListenState() {
+        val bound = NotifyService.listenerBound
+        listenState.text = if (bound) {
+            "● 通知监听：已连接"
+        } else {
+            "● 通知监听：未连接（去开关一次通知读取权限，或重启 App/手机）"
+        }
+        listenState.setTextColor(
+            if (bound) 0xFF3FBF8F.toInt() else 0xFFF5A623.toInt()
+        )
     }
 
     private fun setStatus(text: String) {
