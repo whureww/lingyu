@@ -236,6 +236,7 @@ function onInnerClick() {
 let unlistenDrop: UnlistenFn | undefined;
 let unlistenPhoneStatus: UnlistenFn | undefined;
 let unlistenPhoneNotif: UnlistenFn | undefined;
+let unlistenReplyResult: UnlistenFn | undefined;
 let unlistenShortcutShot: UnlistenFn | undefined;
 let unlistenShortcutClip: UnlistenFn | undefined;
 let unlistenMedia: UnlistenFn | undefined;
@@ -272,6 +273,21 @@ onMounted(async () => {
   unlistenPhoneNotif = await listen("phone-notification", (e) => {
     island.showPhoneToast(e.payload as never);
   });
+  // 手机回执：AI 回复是否直接发送成功（失败附原因，已自动降级剪贴板）
+  unlistenReplyResult = await listen<{ ok: boolean; reason: string }>(
+    "phone-reply-result",
+    (e) => {
+      island.showAiBubble(
+        e.payload.ok
+          ? { kind: "done", text: "手机端已直接回复进会话" }
+          : {
+              kind: "error",
+              text: `手机端未能直接回复（${e.payload.reason}），已复制到手机剪贴板`,
+            },
+        10000,
+      );
+    },
+  );
   // 全局快捷键
   unlistenShortcutShot = await listen("shortcut-screenshot", () => {
     island.pendingScreenshot = true;
@@ -327,6 +343,7 @@ onUnmounted(() => {
   unlistenDrop?.();
   unlistenPhoneStatus?.();
   unlistenPhoneNotif?.();
+  unlistenReplyResult?.();
   unlistenShortcutShot?.();
   unlistenShortcutClip?.();
   unlistenMedia?.();

@@ -24,34 +24,50 @@ class NotifyService : NotificationListenerService() {
 
         /**
          * 代点通知上的「直接回复」按钮（RemoteInput）把文本发进会话，无需打开 App。
-         * app = 包名；title = 会话/联系人名（留空则匹配该应用第一条带回复按钮的通知）。
-         * 找不到匹配通知或通知不带回复按钮返回 false。
+         * app = 包名；title = 会话/联系人名。
+         * 成功返回 null，失败返回原因（两轮匹配：先标题精确匹配，再该应用任意通知兜底；
+         * 同时检查标准动作和穿戴式扩展动作）。
          */
-        fun directReply(app: String, title: String, text: String): Boolean {
-            val svc = instance ?: return false
-            if (!listenerBound) return false
-            val sbns = runCatching { svc.activeNotifications }.getOrNull() ?: return false
-            for (sbn in sbns) {
-                if (sbn.packageName != app) continue
-                val ex = sbn.notification?.extras ?: continue
+        fun directReply(app: String, title: String, text: String): String? {
+            val svc = instance ?: return "通知监听服务未连接"
+            if (!listenerBound) return "通知监听服务未连接"
+            val sbns = runCatching { svc.activeNotifications }.getOrNull() ?: return "无法获取当前通知"
+
+            fun titleOf(sbn: StatusBarNotification): String {
+                val ex = sbn.notification?.extras ?: return ""
                 val t1 = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
                 val t2 = ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString().orEmpty()
-                if (title.isNotBlank() && t1 != title && t2 != title) continue
-                val actions = sbn.notification?.actions ?: continue
+                return if (t1.isNotBlank()) t1 else t2
+            }
+
+            var candidates = sbns.filter {
+                it.packageName == app && (title.isBlank() || titleOf(it) == title)
+            }
+            // 标题匹配失败兜底：该应用最新的一条带回复按钮的通知（标题可能被应用改写）
+            if (candidates.isEmpty()) candidates = sbns.filter { it.packageName == app }
+            if (candidates.isEmpty()) return "该应用没有留在通知栏的通知"
+
+            for (sbn in candidates) {
+                val notif = sbn.notification ?: continue
+                // 标准动作 + 穿戴式扩展动作（部分 App 的回复按钮藏在 WearableExtender 里）
+                val stdActions: Array<Notification.Action> = notif.actions ?: emptyArray()
+                val actions: List<Notification.Action> =
+                    stdActions.toList() + Notification.WearableExtender(notif).actions
                 for (action in actions) {
                     val ris = action.remoteInputs ?: continue
                     if (ris.isEmpty()) continue
+                    val ai = action.actionIntent ?: continue
                     val sent = runCatching {
                         val intent = Intent()
                         val bundle = Bundle()
                         for (ri in ris) bundle.putCharSequence(ri.resultKey, text)
                         RemoteInput.addResultsToIntent(ris, intent, bundle)
-                        action.actionIntent.send(svc.applicationContext, 0, intent)
+                        ai.send(svc.applicationContext, 0, intent)
                     }
-                    if (sent.isSuccess) return true
+                    if (sent.isSuccess) return null
                 }
             }
-            return false
+            return "该通知不带直接回复按钮"
         }
     }
 

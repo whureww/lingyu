@@ -72,46 +72,9 @@ object WsClient {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val obj = runCatching { JSONObject(text) }.getOrNull() ?: return
-                when (obj.optString("type")) {
-                    "paired" -> {
-                        token = obj.optString("token")
-                        prefs()?.edit()?.putString("token", token)?.apply()
-                        reconnectAttempt = 0
-                        statusText?.invoke("配对成功，通知转发已开启")
-                    }
-                    "pair_failed" -> {
-                        // 电脑端重启过（token 已换）：停止自动重连，提示输入新配对码
-                        pairingDead = true
-                        statusText?.invoke("配对失效，请在电脑端刷新配对码后重新连接")
-                    }
-                    // 电脑端 AI 起草的回复：优先代点通知「直接回复」按钮发进会话，
-                    // 通知不支持时降级为复制到剪贴板
-                    "reply", "reply_direct" -> {
-                        val text = obj.optString("text")
-                        val app = obj.optString("app")
-                        val title = obj.optString("title")
-                        if (text.isNotEmpty()) {
-                            val direct =
-                                if (app.isNotEmpty()) NotifyService.directReply(app, title, text) else false
-                            if (direct) {
-                                Toast.makeText(ctx, "AI 回复已直接发送", Toast.LENGTH_LONG)
-                                    .show()
-                                send(JSONObject().put("type", "reply_result").put("ok", true))
-                            } else {
-                                val cb =
-                                    ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cb.setPrimaryClip(ClipData.newPlainText("island_reply", text))
-                                Toast.makeText(
-                                    ctx,
-                                    "该通知不支持直接回复，已复制 AI 回复，去聊天框粘贴发送吧",
-                                    Toast.LENGTH_LONG,
-                                ).show()
-                                send(JSONObject().put("type", "reply_result").put("ok", false))
-                            }
-                        }
-                    }
-                }
+                // 必须切主线程：Toast 在无 Looper 的 OkHttp 线程会抛异常，
+                // 且异常不能逃出监听器，否则连接会被搞断（曾导致"发回复就掉线"）
+                mainHandler.post { handleMessage(text) }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -126,6 +89,58 @@ object WsClient {
                 scheduleReconnect("连接已断开")
             }
         })
+    }
+
+    private fun handleMessage(text: String) {
+        val ctx = context ?: return
+        runCatching {
+            val obj = JSONObject(text)
+            when (obj.optString("type")) {
+                "paired" -> {
+                    token = obj.optString("token")
+                    prefs()?.edit()?.putString("token", token)?.apply()
+                    reconnectAttempt = 0
+                    statusText?.invoke("配对成功，通知转发已开启")
+                }
+                "pair_failed" -> {
+                    // 电脑端重启过（token 已换）：停止自动重连，提示输入新配对码
+                    pairingDead = true
+                    statusText?.invoke("配对失效，请在电脑端刷新配对码后重新连接")
+                }
+                // 电脑端 AI 起草的回复：优先代点通知「直接回复」按钮发进会话，
+                // 通知不支持时降级为复制到剪贴板
+                "reply", "reply_direct" -> {
+                    val reply = obj.optString("text")
+                    val app = obj.optString("app")
+                    val title = obj.optString("title")
+                    if (reply.isNotEmpty()) {
+                        val reason =
+                            if (app.isNotEmpty()) NotifyService.directReply(app, title, reply) else "未指定目标会话"
+                        if (reason == null) {
+                            Toast.makeText(ctx, "AI 回复已直接发送", Toast.LENGTH_LONG).show()
+                            send(JSONObject().put("type", "reply_result").put("ok", true))
+                        } else {
+                            val cb =
+                                ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("island_reply", reply))
+                            Toast.makeText(
+                                ctx,
+                                "未能直接回复（$reason），已复制到剪贴板，去聊天框粘贴发送吧",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                            send(
+                                JSONObject()
+                                    .put("type", "reply_result")
+                                    .put("ok", false)
+                                    .put("reason", reason)
+                            )
+                        }
+                    }
+                }
+            }
+        }.onFailure {
+            statusText?.invoke("消息处理异常: ${it.message}")
+        }
     }
 
     /** 连接掉线后的指数退避自动重连（2s → 4s → ... → 30s） */

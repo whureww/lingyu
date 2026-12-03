@@ -168,6 +168,16 @@ fn handle_message(
                 None => r#"{"type":"pong"}"#.to_string(),
             })
         }
+        // 手机回执：直接回复是否成功，失败原因透传给前端展示
+        "reply_result" => {
+            let ok = value.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            let reason = value.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+            let _ = app.emit(
+                "phone-reply-result",
+                serde_json::json!({ "ok": ok, "reason": reason }),
+            );
+            None
+        }
         "ping" => Some(r#"{"type":"pong"}"#.to_string()),
         _ => None,
     }
