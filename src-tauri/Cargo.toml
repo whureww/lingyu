@@ -1,6 +1,6 @@
 [package]
 name = "island"
-version = "0.1.3"
+version = "0.1.4"
 description = "灵屿 LingYu - Windows 桌面顶端的常驻小岛"
 authors = ["xqsliy"]
 edition = "2024"
@@ -40,6 +40,8 @@ windows = { version = "0.62", features = [
     "Devices_Enumeration",
     "Devices_Geolocation",
     "Win32_Foundation",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_System_Com",

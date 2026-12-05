@@ -54,10 +54,14 @@ fn battery_status_blocking() -> Vec<BatteryInfo> {
     // ---- 蓝牙设备电池（GATT 电池服务实时读，鼠标/键盘/耳机等）----
     out.extend(query_bt_batteries_runtime());
 
+    // ---- 经典蓝牙设备电量（AVRCP/HFP，如耳机/音箱）----
+    // Windows 把电量存在 BTHENUM 服务节点的设备属性上，与系统蓝牙设置显示同源
+    out.extend(query_classic_bt_batteries());
+
     // ---- WMI Win32_Battery 兜底（BLUETOOTHDEVICE_/HID 电池变体出现在这里）----
     let wmi = query_bluetooth_batteries_wmi(internal_pct);
     for w in wmi {
-        // 同名设备 GATT 已读到则跳过，避免重复条目
+        // 同名设备 GATT/BTHENUM 已读到则跳过，避免重复条目
         if out.iter().any(|b| b.name == w.name) {
             continue;
         }
@@ -65,6 +69,235 @@ fn battery_status_blocking() -> Vec<BatteryInfo> {
     }
 
     merge_with_cache(out)
+}
+
+/// 经典蓝牙（BTHENUM）电量：Windows 把 AVRCP/HFP 读到的电量写在每个服务节点的
+/// 设备属性 {104EA319-6EE2-4701-BD47-8DDBF425BBE5},2（BYTE 百分比）上，
+/// 与系统蓝牙设置显示同源。主节点（BTHENUM\DEV_<mac>）提供名称与在线状态。
+/// 方案参考 BatteryHub（Wireless-Device-Battery-Monitor）
+fn query_classic_bt_batteries() -> Vec<BatteryInfo> {
+    use std::collections::BTreeMap;
+    use windows::Win32::Devices::Properties::DEVPROPTYPE;
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+        SetupDiGetDeviceInstanceIdW, SetupDiGetDevicePropertyW, DIGCF_ALLCLASSES, DIGCF_PRESENT,
+        HDEVINFO, SP_DEVINFO_DATA, SETUP_DI_GET_CLASS_DEVS_FLAGS,
+    };
+    use windows::Win32::Foundation::DEVPROPKEY;
+    use windows::core::GUID;
+
+    const BT_BATTERY: DEVPROPKEY = DEVPROPKEY {
+        fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5),
+        pid: 2,
+    };
+    const IS_CONNECTED: DEVPROPKEY = DEVPROPKEY {
+        fmtid: GUID::from_u128(0x83da6326_97a6_4088_9453_a1923f573b29),
+        pid: 15,
+    };
+    const FRIENDLY_NAME: DEVPROPKEY = DEVPROPKEY {
+        fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+        pid: 10,
+    };
+    const TYPE_BYTE: DEVPROPTYPE = DEVPROPTYPE(3);
+    const TYPE_BOOLEAN: DEVPROPTYPE = DEVPROPTYPE(11);
+    const TYPE_STRING: DEVPROPTYPE = DEVPROPTYPE(18);
+
+    fn byte_prop(di: HDEVINFO, dd: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<u8> {
+        let mut ptype = DEVPROPTYPE(0);
+        let mut val = 0u8;
+        unsafe {
+            SetupDiGetDevicePropertyW(
+                di,
+                dd,
+                key,
+                &mut ptype,
+                Some(std::slice::from_mut(&mut val)),
+                None,
+                0,
+            )
+            .ok()?;
+        }
+        (ptype == TYPE_BYTE).then_some(val)
+    }
+
+    fn bool_prop(di: HDEVINFO, dd: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<bool> {
+        let mut ptype = DEVPROPTYPE(0);
+        let mut val = 0u8;
+        unsafe {
+            SetupDiGetDevicePropertyW(
+                di,
+                dd,
+                key,
+                &mut ptype,
+                Some(std::slice::from_mut(&mut val)),
+                None,
+                0,
+            )
+            .ok()?;
+        }
+        (ptype == TYPE_BOOLEAN).then(|| val != 0)
+    }
+
+    fn string_prop(di: HDEVINFO, dd: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<String> {
+        let mut ptype = DEVPROPTYPE(0);
+        let mut wbuf = [0u16; 256];
+        let bytes =
+            unsafe { std::slice::from_raw_parts_mut(wbuf.as_mut_ptr().cast::<u8>(), 512) };
+        unsafe {
+            SetupDiGetDevicePropertyW(di, dd, key, &mut ptype, Some(bytes), None, 0).ok()?;
+        }
+        if ptype != TYPE_STRING {
+            return None;
+        }
+        let len = wbuf.iter().position(|&c| c == 0).unwrap_or(256);
+        Some(String::from_utf16_lossy(&wbuf[..len]))
+    }
+
+    /// 从实例 ID 提取蓝牙地址：主节点 "bthenum\dev_<12hex>\..."，
+    /// 服务节点 "...&0&<12hex>_c00000000"
+    fn mac_of(instance: &str) -> Option<u64> {
+        let l = instance.to_lowercase();
+        let hex12 = |seg: &str| -> Option<u64> {
+            if seg.len() == 12 && seg.chars().all(|c| c.is_ascii_hexdigit()) {
+                u64::from_str_radix(seg, 16).ok()
+            } else {
+                None
+            }
+        };
+        if let Some(pos) = l.find("\\dev_") {
+            if let Some(v) = hex12(&l[pos + 5..pos + 17]) {
+                return Some(v);
+            }
+        }
+        let idx = l.rfind("_c00000000")?;
+        let before = &l[..idx];
+        let tail: String = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_hexdigit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        let start = tail.len().saturating_sub(12);
+        hex12(&tail[start..])
+    }
+
+    /// 去掉 Windows 在蓝牙服务节点上附加的配置文件后缀
+    fn clean_name(n: &str) -> String {
+        for suf in [
+            " Hands-Free AG",
+            " Hands-Free",
+            " Avrcp 传输",
+            " Avrcp Transport",
+            " Stereo",
+            " Audio Gateway",
+        ] {
+            if let Some(stripped) = n.strip_suffix(suf) {
+                return stripped.to_string();
+            }
+        }
+        n.to_string()
+    }
+
+    unsafe {
+        let di = match SetupDiGetClassDevsW(
+            None,
+            None,
+            None,
+            SETUP_DI_GET_CLASS_DEVS_FLAGS(DIGCF_ALLCLASSES.0 | DIGCF_PRESENT.0),
+        ) {
+            Ok(h) => h,
+            Err(_) => return Vec::new(),
+        };
+
+        struct Node {
+            name: Option<String>,
+            pct: Option<u32>,
+            connected: Option<bool>,
+            is_main: bool,
+        }
+        let mut devs: BTreeMap<u64, Node> = BTreeMap::new();
+
+        let mut index = 0u32;
+        loop {
+            let mut dd = SP_DEVINFO_DATA {
+                cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                ClassGuid: GUID::zeroed(),
+                DevInst: 0,
+                Reserved: 0,
+            };
+            if SetupDiEnumDeviceInfo(di, index, &mut dd).is_err() {
+                break;
+            }
+            index += 1;
+
+            let mut idbuf = [0u16; 512];
+            if SetupDiGetDeviceInstanceIdW(di, &dd, Some(&mut idbuf), None).is_err() {
+                continue;
+            }
+            let len = idbuf.iter().position(|&c| c == 0).unwrap_or(512);
+            let instance = String::from_utf16_lossy(&idbuf[..len]);
+            let low = instance.to_lowercase();
+            if !(low.starts_with("bthenum") || low.starts_with("bthle")) {
+                continue;
+            }
+            let Some(mac) = mac_of(&instance) else { continue };
+            let is_main = low.contains("\\dev_");
+
+            let name = string_prop(di, &dd, &FRIENDLY_NAME).map(|n| clean_name(&n));
+            let pct = byte_prop(di, &dd, &BT_BATTERY).map(|v| v as u32);
+            let connected = bool_prop(di, &dd, &IS_CONNECTED);
+
+            let node = devs.entry(mac).or_insert(Node {
+                name: None,
+                pct: None,
+                connected: None,
+                is_main: false,
+            });
+            if is_main || node.name.as_deref().map(|n| n.is_empty()).unwrap_or(true) {
+                if let Some(n) = name.filter(|n| !n.trim().is_empty()) {
+                    node.name = Some(n);
+                }
+            }
+            if node.pct.is_none() {
+                node.pct = pct;
+            }
+            if is_main || node.connected.is_none() {
+                if connected.is_some() {
+                    node.connected = connected;
+                }
+            }
+            if is_main {
+                node.is_main = true;
+            }
+        }
+        let _ = SetupDiDestroyDeviceInfoList(di);
+
+        let mut out = Vec::new();
+        for (mac, node) in devs {
+            // 主节点在线状态优先；完全离线的设备不显示
+            let connected = node.connected.unwrap_or(false);
+            if !connected {
+                continue;
+            }
+            // Windows 对从未收到过电量的设备会填 0，跳过
+            let Some(pct) = node.pct.filter(|p| (1..=100).contains(p)) else {
+                continue;
+            };
+            let name = node
+                .name
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| format!("蓝牙设备 {:012X}", mac));
+            out.push(BatteryInfo {
+                name,
+                percentage: pct,
+                charging: false,
+                is_internal: false,
+            });
+        }
+        out
+    }
 }
 
 /// 把本轮结果与「最后已知电量」缓存合并：本轮没读到的设备保留 10 分钟内的旧值
