@@ -456,16 +456,21 @@ export const useIslandStore = defineStore("island", () => {
   // 注意必须放在 weather 声明之后，否则 TDZ 报错导致启动永远拉不到天气
   if (getCurrentWebviewWindow().label === "main") {
     void refreshWeather().then(dailyGreeting);
-    // 启动阶段数据源可能间歇性不通：没拿到天气就短间隔重试，最多 6 次，之后交给周期刷新
+    // 启动阶段数据源可能间歇性不通：天气没拿到就持续重试（15 秒一次，至多 1 小时），
+    // 拿到即停；正常情况下启动几秒内就能显示定位天气
     let retries = 0;
     const retryTimer = window.setInterval(() => {
+      if (weather.value) {
+        window.clearInterval(retryTimer);
+        return;
+      }
       retries += 1;
-      if (weather.value || retries > 6) {
+      if (retries > 240) {
         window.clearInterval(retryTimer);
         return;
       }
       void refreshWeather();
-    }, 5000);
+    }, 15000);
     window.setInterval(() => void refreshWeather(), 30 * 60000);
   }
 
