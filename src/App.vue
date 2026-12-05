@@ -134,6 +134,50 @@ function onClipToastClick() {
   }
 }
 
+// ---- 岛体右键自定义菜单（拦截 WebView2 原生网页菜单）----
+const ctxMenu = ref<{ x: number; y: number } | null>(null);
+const ctxAutostart = ref(false);
+
+function onContextMenu(e: MouseEvent) {
+  e.preventDefault();
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const x = Math.min(e.clientX, rect.width - 160);
+  const y = Math.min(e.clientY, rect.height - 150);
+  ctxMenu.value = { x, y };
+  invoke<boolean>("autostart_status")
+    .then((v) => (ctxAutostart.value = v))
+    .catch(() => {});
+}
+function closeCtxMenu() {
+  ctxMenu.value = null;
+}
+function ctxSettings() {
+  closeCtxMenu();
+  island.openWidget("settings");
+}
+function ctxToggleIsland() {
+  closeCtxMenu();
+  void invoke("toggle_island_visible");
+}
+async function ctxToggleAutostart() {
+  try {
+    ctxAutostart.value = await invoke<boolean>("autostart_toggle");
+  } catch {
+    /* 忽略切换失败 */
+  }
+}
+function ctxQuit() {
+  void invoke("quit_app");
+}
+function ctxEscClose(e: KeyboardEvent) {
+  if (e.key === "Escape") closeCtxMenu();
+}
+function ctxOutsideClose(e: MouseEvent) {
+  const t = e.target as HTMLElement | null;
+  if (t?.closest(".ctx-menu")) return;
+  closeCtxMenu();
+}
+
 /** 点击 AI 气泡：报错则交给 AI 分析，其余仅关闭 */
 function onAiBubbleClick() {
   if (island.aiBubble?.kind === "error") {
@@ -316,6 +360,10 @@ onMounted(async () => {
   unlistenWarmed = await listen("location-warmed", () => {
     void island.refreshWeather();
   });
+  // 右键菜单：点击菜单外任意处 / 失焦时关闭
+  window.addEventListener("mousedown", ctxOutsideClose, true);
+  window.addEventListener("blur", closeCtxMenu);
+  window.addEventListener("keydown", ctxEscClose);
   // 副媒体：灵动岛旁圆形挂件的封面/状态
   unlistenSecondary = await listen("secondary-media", (e) => {
     island.secondaryMedia = e.payload as never;
@@ -340,6 +388,9 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener("keydown", onKeydown);
   window.removeEventListener("mouseup", onMouseUp);
+  window.removeEventListener("mousedown", ctxOutsideClose, true);
+  window.removeEventListener("blur", closeCtxMenu);
+  window.removeEventListener("keydown", ctxEscClose);
   unlistenDrop?.();
   unlistenPhoneStatus?.();
   unlistenPhoneNotif?.();
@@ -356,7 +407,23 @@ onUnmounted(() => {
 
 <template>
   <LyricOverlay v-if="isLyricsWindow" />
-  <div v-else class="island-root">
+  <div v-else class="island-root" @contextmenu="onContextMenu">
+    <!-- 右键自定义菜单（替代 WebView2 原生网页菜单） -->
+    <div
+      v-if="ctxMenu"
+      class="ctx-menu"
+      :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
+      @contextmenu.prevent
+      @click.stop
+      @mousedown.stop
+    >
+      <button class="ctx-item" @click="ctxSettings">打开设置</button>
+      <button class="ctx-item" @click="ctxToggleIsland">显示 / 隐藏灵屿</button>
+      <button class="ctx-item" @click="ctxToggleAutostart">
+        开机自启：{{ ctxAutostart ? "开" : "关" }}
+      </button>
+      <button class="ctx-item danger" @click="ctxQuit">退出程序</button>
+    </div>
     <div class="island" :class="island.mode">
     <div class="island-inner" @mousedown="onMouseDown" @click="onInnerClick">
       <template v-if="island.mode === 'compact'">

@@ -92,3 +92,15 @@ pub fn autostart_toggle(app: AppHandle) -> Result<bool, String> {
     set_autostart(&app, enabled);
     Ok(enabled)
 }
+
+/// 岛体右键菜单：显示 / 隐藏灵屿
+#[tauri::command]
+pub fn toggle_island_visible(app: AppHandle) {
+    crate::tray::toggle_window(&app);
+}
+
+/// 岛体右键菜单：退出程序
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    app.exit(0);
+}

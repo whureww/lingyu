@@ -55,14 +55,21 @@ pub fn battery_status_blocking() -> Vec<BatteryInfo> {
     out.extend(query_bt_batteries_runtime());
 
     // ---- 经典蓝牙设备电量（AVRCP/HFP，如耳机/音箱）----
-    // Windows 把电量存在 BTHENUM 服务节点的设备属性上，与系统蓝牙设置显示同源
-    out.extend(query_classic_bt_batteries());
+    // Windows 把电量存在 BTHENUM 服务节点的设备属性上，与系统蓝牙设置显示同源。
+    // 第二个返回值是本轮确认离线的设备名：先从缓存清除，避免断开后残留旧电量
+    let (classic, offline) = query_classic_bt_batteries();
+    if !offline.is_empty() {
+        BT_CACHE.lock()
+            .unwrap()
+            .retain(|(k, _, _)| !offline.iter().any(|n| n == k));
+    }
+    out.extend(classic);
 
     // ---- WMI Win32_Battery 兜底（BLUETOOTHDEVICE_/HID 电池变体出现在这里）----
     let wmi = query_bluetooth_batteries_wmi(internal_pct);
     for w in wmi {
-        // 同名设备 GATT/BTHENUM 已读到则跳过，避免重复条目
-        if out.iter().any(|b| b.name == w.name) {
+        // 同名设备 GATT/BTHENUM 已读到则跳过，避免重复条目；离线设备也不兜底
+        if out.iter().any(|b| b.name == w.name) || offline.iter().any(|n| *n == w.name) {
             continue;
         }
         out.push(w);
@@ -75,7 +82,7 @@ pub fn battery_status_blocking() -> Vec<BatteryInfo> {
 /// 设备属性 {104EA319-6EE2-4701-BD47-8DDBF425BBE5},2（BYTE 百分比）上，
 /// 与系统蓝牙设置显示同源。主节点（BTHENUM\DEV_<mac>）提供名称与在线状态。
 /// 方案参考 BatteryHub（Wireless-Device-Battery-Monitor）
-fn query_classic_bt_batteries() -> Vec<BatteryInfo> {
+fn query_classic_bt_batteries() -> (Vec<BatteryInfo>, Vec<String>) {
     use std::collections::BTreeMap;
     use windows::Win32::Devices::Properties::DEVPROPTYPE;
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
@@ -201,7 +208,7 @@ fn query_classic_bt_batteries() -> Vec<BatteryInfo> {
             SETUP_DI_GET_CLASS_DEVS_FLAGS(DIGCF_ALLCLASSES.0 | DIGCF_PRESENT.0),
         ) {
             Ok(h) => h,
-            Err(_) => return Vec::new(),
+            Err(_) => return (Vec::new(), Vec::new()),
         };
 
         struct Node {
@@ -268,7 +275,14 @@ fn query_classic_bt_batteries() -> Vec<BatteryInfo> {
         let _ = SetupDiDestroyDeviceInfoList(di);
 
         let mut out = Vec::new();
+        let mut offline: Vec<String> = Vec::new();
         for (mac, node) in devs {
+            // 确认离线的设备：返回给调用方，让缓存层立即清除，岛体不再残留
+            if node.connected == Some(false) {
+                if let Some(n) = node.name.as_deref().filter(|n| !n.trim().is_empty()) {
+                    offline.push(n.to_string());
+                }
+            }
             // 主节点在线状态优先；完全离线的设备不显示
             let connected = node.connected.unwrap_or(false);
             if !connected {
@@ -289,7 +303,7 @@ fn query_classic_bt_batteries() -> Vec<BatteryInfo> {
                 is_internal: false,
             });
         }
-        out
+        (out, offline)
     }
 }
 

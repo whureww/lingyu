@@ -105,6 +105,8 @@ pub fn run() {
             commands::set_island_mode,
             commands::autostart_status,
             commands::autostart_toggle,
+            commands::toggle_island_visible,
+            commands::quit_app,
             clipboard::get_clipboard_history,
             clipboard::copy_clipboard_text,
             monitor::get_monitor_stats,

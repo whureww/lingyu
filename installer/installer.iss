@@ -1,9 +1,9 @@
-﻿; 灵动岛 Inno Setup 安装脚本
+; 灵动岛 Inno Setup 安装脚本
 ; 含 WebView2 运行时自动检测与安装（Win10 缺失时自动补装，Win11 自带会跳过）
 
 #define MyAppName "灵屿"
 #define MyAppExe "lingyu.exe"
-#define MyAppVersion "0.1.5"
+#define MyAppVersion "0.1.6"
 #define MyAppId "{7A1C0B5E-4F2D-4E8A-9C63-12D5A8F0E9B1}"
 
 [Setup]
