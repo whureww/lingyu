@@ -204,9 +204,9 @@ fn mac_from_device_id(id: &str) -> Option<u64> {
     None
 }
 
-/// WMI 查询兜底：蓝牙 HID 设备常以 BLUETOOTHDEVICE_ 前缀出现在 Win32_Battery，
-/// 其他非 ACPI 的电池条目（HID 电池变体）也一并纳入。
-/// 与内置电池同电量的条目视为同一块电池去重
+/// WMI 查询兜底：蓝牙 HID 设备以 BLUETOOTHDEVICE_ 前缀出现在 Win32_Battery；
+/// 非蓝牙非 ACPI 的条目（如部分整机电池）在 GetSystemPowerStatus 未报告时
+/// 归类为内置电池，避免被误当成蓝牙设备显示
 fn query_bluetooth_batteries_wmi(internal_pct: Option<u32>) -> Vec<BatteryInfo> {
     use serde::Deserialize;
     use wmi::{COMLibrary, WMIConnection};
@@ -235,28 +235,37 @@ fn query_bluetooth_batteries_wmi(internal_pct: Option<u32>) -> Vec<BatteryInfo> 
     for r in rows {
         let Some(device_id) = r.device_id else { continue };
         let id = device_id.to_uppercase();
-        // 内置电池（ACPI）由 GetSystemPowerStatus 报告，这里跳过；
-        // 与内置电池电量相同的条目也视为同一块电池
+        // 内置电池（ACPI 标准电池）由 GetSystemPowerStatus 报告，这里跳过
         if id.contains("ACPI") {
             continue;
         }
-        if let Some(pct) = internal_pct {
-            if r.estimated_charge_remaining.unwrap_or(0).min(100) == pct {
-                continue;
-            }
+        if id.contains("BLUETOOTHDEVICE") {
+            // 蓝牙 HID 设备电池
+            let pct = r.estimated_charge_remaining.unwrap_or(0).min(100);
+            // BatteryStatus：6-9 = 充电相关状态
+            let charging = matches!(r.battery_status, Some(s) if (6..=9).contains(&s));
+            out.push(BatteryInfo {
+                name: r
+                    .name
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| "蓝牙设备".into()),
+                percentage: pct,
+                charging,
+                is_internal: false,
+            });
+        } else if internal_pct.is_none() {
+            // GetSystemPowerStatus 没报告内置电池时（部分整机 ACPI 电池返回 255），
+            // Win32_Battery 里的非蓝牙条目就是整机内置电池（如 mini PC 的电池）
+            out.push(BatteryInfo {
+                name: r
+                    .name
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| "笔记本".into()),
+                percentage: r.estimated_charge_remaining.unwrap_or(0).min(100),
+                charging: matches!(r.battery_status, Some(s) if (6..=9).contains(&s)),
+                is_internal: true,
+            });
         }
-        let pct = r.estimated_charge_remaining.unwrap_or(0).min(100);
-        // BatteryStatus：6-9 = 充电相关状态
-        let charging = matches!(r.battery_status, Some(s) if (6..=9).contains(&s));
-        out.push(BatteryInfo {
-            name: r
-                .name
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or_else(|| "蓝牙设备".into()),
-            percentage: pct,
-            charging,
-            is_internal: false,
-        });
     }
     out
 }
