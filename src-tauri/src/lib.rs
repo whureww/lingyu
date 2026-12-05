@@ -3,7 +3,7 @@ use tauri::Emitter;
 mod adb;
 mod agent;
 mod ai;
-mod battery;
+pub mod battery;
 mod capture;
 mod clipboard;
 mod commands;

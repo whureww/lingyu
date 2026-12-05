@@ -29,7 +29,7 @@ pub async fn battery_status() -> Vec<BatteryInfo> {
         .unwrap_or_default()
 }
 
-fn battery_status_blocking() -> Vec<BatteryInfo> {
+pub fn battery_status_blocking() -> Vec<BatteryInfo> {
     let mut out = Vec::new();
 
     // ---- 笔记本/整机内置电池 ----
@@ -79,9 +79,9 @@ fn query_classic_bt_batteries() -> Vec<BatteryInfo> {
     use std::collections::BTreeMap;
     use windows::Win32::Devices::Properties::DEVPROPTYPE;
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
-        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
-        SetupDiGetDeviceInstanceIdW, SetupDiGetDevicePropertyW, DIGCF_ALLCLASSES, DIGCF_PRESENT,
-        HDEVINFO, SP_DEVINFO_DATA, SETUP_DI_GET_CLASS_DEVS_FLAGS,
+        CM_Get_DevNode_PropertyW, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
+        SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW, DIGCF_ALLCLASSES, DIGCF_PRESENT,
+        SP_DEVINFO_DATA, SETUP_DI_GET_CLASS_DEVS_FLAGS,
     };
     use windows::Win32::Foundation::DEVPROPKEY;
     use windows::core::GUID;
@@ -96,60 +96,53 @@ fn query_classic_bt_batteries() -> Vec<BatteryInfo> {
     };
     const FRIENDLY_NAME: DEVPROPKEY = DEVPROPKEY {
         fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
-        pid: 10,
+        pid: 14,
     };
     const TYPE_BYTE: DEVPROPTYPE = DEVPROPTYPE(3);
-    const TYPE_BOOLEAN: DEVPROPTYPE = DEVPROPTYPE(11);
-    const TYPE_STRING: DEVPROPTYPE = DEVPROPTYPE(18);
+    const TYPE_BOOLEAN: DEVPROPTYPE = DEVPROPTYPE(0x11); // 17
+    const TYPE_STRING: DEVPROPTYPE = DEVPROPTYPE(0x12); // 18
 
-    fn byte_prop(di: HDEVINFO, dd: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<u8> {
+    // SetupDiGetDevicePropertyW 在部分系统上对 DEVPROPKEY 查询返回 ERROR_NOT_FOUND
+    // （PowerShell 的 Get-PnpDeviceProperty 用的 CM 接口却能读到），故走 CfgMgr32
+    fn byte_prop(devinst: u32, key: &DEVPROPKEY) -> Option<u8> {
         let mut ptype = DEVPROPTYPE(0);
         let mut val = 0u8;
+        let mut size = 1u32;
         unsafe {
-            SetupDiGetDevicePropertyW(
-                di,
-                dd,
-                key,
-                &mut ptype,
-                Some(std::slice::from_mut(&mut val)),
-                None,
-                0,
-            )
-            .ok()?;
+            CM_Get_DevNode_PropertyW(devinst, key, &mut ptype, Some(&mut val), &mut size, 0);
         }
-        (ptype == TYPE_BYTE).then_some(val)
+        (ptype == TYPE_BYTE && size == 1).then_some(val)
     }
 
-    fn bool_prop(di: HDEVINFO, dd: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<bool> {
+    fn bool_prop(devinst: u32, key: &DEVPROPKEY) -> Option<bool> {
         let mut ptype = DEVPROPTYPE(0);
         let mut val = 0u8;
+        let mut size = 1u32;
         unsafe {
-            SetupDiGetDevicePropertyW(
-                di,
-                dd,
-                key,
-                &mut ptype,
-                Some(std::slice::from_mut(&mut val)),
-                None,
-                0,
-            )
-            .ok()?;
+            CM_Get_DevNode_PropertyW(devinst, key, &mut ptype, Some(&mut val), &mut size, 0);
         }
-        (ptype == TYPE_BOOLEAN).then(|| val != 0)
+        (ptype == TYPE_BOOLEAN && size == 1).then(|| val != 0)
     }
 
-    fn string_prop(di: HDEVINFO, dd: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<String> {
+    fn string_prop(devinst: u32, key: &DEVPROPKEY) -> Option<String> {
         let mut ptype = DEVPROPTYPE(0);
         let mut wbuf = [0u16; 256];
-        let bytes =
-            unsafe { std::slice::from_raw_parts_mut(wbuf.as_mut_ptr().cast::<u8>(), 512) };
+        let mut size = 512u32;
         unsafe {
-            SetupDiGetDevicePropertyW(di, dd, key, &mut ptype, Some(bytes), None, 0).ok()?;
+            CM_Get_DevNode_PropertyW(
+                devinst,
+                key,
+                &mut ptype,
+                Some(wbuf.as_mut_ptr().cast::<u8>()),
+                &mut size,
+                0,
+            );
         }
-        if ptype != TYPE_STRING {
+        if ptype != TYPE_STRING || size == 0 {
             return None;
         }
-        let len = wbuf.iter().position(|&c| c == 0).unwrap_or(256);
+        let wlen = (size as usize) / 2;
+        let len = wbuf[..wlen.min(256)].iter().position(|&c| c == 0).unwrap_or(wlen.min(256));
         Some(String::from_utf16_lossy(&wbuf[..len]))
     }
 
@@ -245,9 +238,9 @@ fn query_classic_bt_batteries() -> Vec<BatteryInfo> {
             let Some(mac) = mac_of(&instance) else { continue };
             let is_main = low.contains("\\dev_");
 
-            let name = string_prop(di, &dd, &FRIENDLY_NAME).map(|n| clean_name(&n));
-            let pct = byte_prop(di, &dd, &BT_BATTERY).map(|v| v as u32);
-            let connected = bool_prop(di, &dd, &IS_CONNECTED);
+            let name = string_prop(dd.DevInst, &FRIENDLY_NAME).map(|n| clean_name(&n));
+            let pct = byte_prop(dd.DevInst, &BT_BATTERY).map(|v| v as u32);
+            let connected = bool_prop(dd.DevInst, &IS_CONNECTED);
 
             let node = devs.entry(mac).or_insert(Node {
                 name: None,
