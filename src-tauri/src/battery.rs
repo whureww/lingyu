@@ -1,4 +1,6 @@
 use serde::Serialize;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
 #[derive(Clone, Serialize)]
@@ -11,8 +13,14 @@ pub struct BatteryInfo {
     pub is_internal: bool,
 }
 
-/// 采集电量：内置电池走 GetSystemPowerStatus，蓝牙设备走 Windows 运行时
-/// BatteryReport（GATT/HID 电量上报），WMI Win32_Battery 作补充兜底
+/// 蓝牙设备「最后已知电量」缓存：GATT 读取偶发失败时保留旧值，
+/// 避免岛体上的设备电量一会消失一会出现。TTL 10 分钟
+const BT_CACHE_TTL: Duration = Duration::from_secs(600);
+static BT_CACHE: LazyLock<Mutex<Vec<(String, BatteryInfo, Instant)>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// 采集电量：内置电池走 GetSystemPowerStatus，蓝牙设备走 GATT 电池服务
+/// （Uncached 实时读），WMI Win32_Battery 作补充兜底
 #[tauri::command]
 pub async fn battery_status() -> Vec<BatteryInfo> {
     // WinRT 枚举 + WMI 都是耗时阻塞调用，放线程池避免卡主线程
@@ -43,17 +51,49 @@ fn battery_status_blocking() -> Vec<BatteryInfo> {
         }
     }
 
-    // ---- 蓝牙设备电池（Windows 运行时 BatteryReport，鼠标/键盘/耳机等）----
+    // ---- 蓝牙设备电池（GATT 电池服务实时读，鼠标/键盘/耳机等）----
     out.extend(query_bt_batteries_runtime());
 
-    // ---- WMI Win32_Battery 兜底（部分设备以 BLUETOOTHDEVICE_/HID 前缀出现在这里）----
-    out.extend(query_bluetooth_batteries_wmi(internal_pct));
+    // ---- WMI Win32_Battery 兜底（BLUETOOTHDEVICE_/HID 电池变体出现在这里）----
+    let wmi = query_bluetooth_batteries_wmi(internal_pct);
+    for w in wmi {
+        // 同名设备 GATT 已读到则跳过，避免重复条目
+        if out.iter().any(|b| b.name == w.name) {
+            continue;
+        }
+        out.push(w);
+    }
 
+    merge_with_cache(out)
+}
+
+/// 把本轮结果与「最后已知电量」缓存合并：本轮没读到的设备保留 10 分钟内的旧值
+fn merge_with_cache(fresh: Vec<BatteryInfo>) -> Vec<BatteryInfo> {
+    let now = Instant::now();
+    let mut cache = BT_CACHE.lock().unwrap();
+
+    for f in &fresh {
+        if let Some(slot) = cache.iter_mut().find(|(k, _, _)| *k == f.name) {
+            slot.1 = f.clone();
+            slot.2 = now;
+        } else {
+            cache.push((f.name.clone(), f.clone(), now));
+        }
+    }
+    cache.retain(|(_, _, t)| now.duration_since(*t) < BT_CACHE_TTL);
+
+    let mut out = fresh;
+    for (k, info, _) in cache.iter() {
+        if !out.iter().any(|b| b.name == *k) {
+            out.push(info.clone());
+        }
+    }
     out
 }
 
 /// Windows 运行时：枚举已配对蓝牙设备，通过 GATT 电池服务（0x180F/0x2A19）
-/// 读取电量。设备不支持电量上报时读不到特征值，自动跳过
+/// 实时读取电量（Uncached，保证与系统蓝牙设置显示一致）。
+/// 设备不支持电量上报时读不到特征值，自动跳过
 fn query_bt_batteries_runtime() -> Vec<BatteryInfo> {
     use windows::Devices::Bluetooth::BluetoothCacheMode;
     use windows::Devices::Bluetooth::BluetoothDevice;
@@ -88,7 +128,8 @@ fn query_bt_batteries_runtime() -> Vec<BatteryInfo> {
             continue;
         };
         let Ok(dev_op) = BluetoothLEDevice::FromBluetoothAddressAsync(addr) else { continue };
-        // WinRT 异步阻塞等待，单设备失败不拖垮整体；Cached 模式避免逐设备慢速发现
+        // WinRT 异步阻塞等待，单设备失败不拖垮整体；服务列表走缓存加速，
+        // 电量值用 Uncached 实时读（Cached 会读到过期电量，与系统显示不符）
         let Ok(dev) = dev_op.join() else { continue };
         let Ok(svc_op) = dev.GetGattServicesForUuidWithCacheModeAsync(
             BATTERY_SERVICE,
@@ -112,7 +153,11 @@ fn query_bt_batteries_runtime() -> Vec<BatteryInfo> {
                 if !ch.Uuid().map(|u| u == BATTERY_LEVEL).unwrap_or(false) {
                     continue;
                 }
-                let Ok(val_op) = ch.ReadValueAsync() else { break };
+                let Ok(val_op) =
+                    ch.ReadValueWithCacheModeAsync(BluetoothCacheMode::Uncached)
+                else {
+                    break;
+                };
                 let Ok(read) = val_op.join() else { break };
                 let Ok(buf) = read.Value() else { break };
                 if let Ok(reader) = DataReader::FromBuffer(&buf) {

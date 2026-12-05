@@ -1,6 +1,6 @@
 [package]
 name = "island"
-version = "0.1.0"
+version = "0.1.1"
 description = "灵屿 LingYu - Windows 桌面顶端的常驻小岛"
 authors = ["xqsliy"]
 edition = "2024"
