@@ -3,7 +3,7 @@
 
 #define MyAppName "灵屿"
 #define MyAppExe "lingyu.exe"
-#define MyAppVersion "0.0.10"
+#define MyAppVersion "0.1.0"
 #define MyAppId "{7A1C0B5E-4F2D-4E8A-9C63-12D5A8F0E9B1}"
 
 [Setup]

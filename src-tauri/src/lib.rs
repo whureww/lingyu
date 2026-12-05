@@ -24,8 +24,44 @@ pub const MAIN_H: f64 = 440.0;
 /// 前端布局顶部留白，与 island.css 中 #app padding-top 保持一致
 pub const TOP_MARGIN: f64 = 12.0;
 
+/// 全局 panic 钩子：release 构建配置 panic=abort，任何线程 panic 都会静默闪退。
+/// 把 panic 内容、代码位置、线程名追加写入 %APPDATA%\com.sliy.island\panic.log，
+/// 用户复现闪退后即可凭日志定位
+fn install_panic_logger() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info
+            .payload()
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| info.payload().downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_else(|| format!("{:?}", info.payload()));
+        let msg = format!(
+            "panic: {}\r\n  at: {}\r\n  thread: {}\r\n",
+            payload,
+            info.location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "<unknown>".into()),
+            std::thread::current().name().unwrap_or("unnamed"),
+        );
+        eprintln!("{}", msg);
+        if let Some(dir) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) {
+            let dir = dir.join("com.sliy.island");
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join("panic.log");
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                use std::io::Write;
+                let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+                let _ = writeln!(f, "[{}] {}", ts, msg);
+            }
+        }
+        default_hook(info);
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    install_panic_logger();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
