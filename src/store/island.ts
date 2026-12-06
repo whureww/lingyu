@@ -1,6 +1,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import { defineStore } from "pinia";
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { emit as tauriEmit } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
@@ -41,10 +42,19 @@ export type MascotMood = "idle" | "urgent" | "yawn" | "celebrate" | "eat" | "cur
 
 /** AI 主动搭话气泡 */
 export interface AiBubble {
-  kind: "error" | "rest" | "done";
+  kind: "error" | "rest" | "done" | "update";
   text: string;
-  /** kind=error 时携带报错原文，点击后交给 AI 分析 */
+  /** kind=error 时携带报错原文，点击后交给 AI 分析；kind=update 时携带新版本号 */
   payload?: string;
+}
+
+/** 检查更新结果（Rust 端 Gitee 主通道 / GitHub 备用通道） */
+export interface UpdateCheck {
+  hasUpdate: boolean;
+  version: string;
+  notes: string;
+  url: string;
+  source: string;
 }
 
 export interface WeatherInfo {
@@ -374,6 +384,49 @@ export const useIslandStore = defineStore("island", () => {
     aiBubble.value = null;
   }
 
+  // ---- 检查更新（Gitee 主通道 / GitHub 备用） ----
+  const updateInfo = ref<UpdateCheck | null>(null);
+  const updateChecking = ref(false);
+  const updateMsg = ref("");
+
+  /**
+   * 检查更新。silent=true 为启动静默检查：发现新版本时由 AI 助手气泡轻提醒；
+   * silent=false 为设置页手动检查：结果写进 updateMsg 供界面展示
+   */
+  async function checkUpdate(silent = false) {
+    if (updateChecking.value) return;
+    updateChecking.value = true;
+    updateMsg.value = "";
+    try {
+      const current = await getVersion().catch(() => "0.0.0");
+      const result = await invoke<UpdateCheck>("check_update", { current });
+      updateInfo.value = result.hasUpdate ? result : null;
+      if (result.hasUpdate) {
+        if (silent) {
+          showAiBubble(
+            {
+              kind: "update",
+              text: `灵屿发现新版本 v${result.version} 啦，点我进设置看看~`,
+              payload: result.version,
+            },
+            30000,
+          );
+        }
+      } else if (!silent) {
+        updateMsg.value = result.source === "none" ? "检查失败，稍后再试" : "已是最新版本";
+      }
+    } catch (e) {
+      if (!silent) updateMsg.value = `检查失败（${String(e)}）`;
+    } finally {
+      updateChecking.value = false;
+    }
+  }
+
+  // 主窗口启动 20 秒后静默检查一次更新
+  if (getCurrentWebviewWindow().label === "main") {
+    window.setTimeout(() => void checkUpdate(true), 20000);
+  }
+
   // ---- 番茄钟 ----
   const pomodoro = reactive({
     phase: "idle" as "idle" | "focus" | "break",
@@ -694,6 +747,7 @@ export const useIslandStore = defineStore("island", () => {
     if (pomodoro.celebrate) return "celebrate";
     if (aiBubble.value?.kind === "error") return "curious";
     if (aiBubble.value?.kind === "rest") return "yawn";
+    if (aiBubble.value?.kind === "update") return "curious";
     // 没别的事干但音乐在放：跟着节奏摇摆
     if (media.value?.playing) return "dance";
     return "idle";
@@ -771,6 +825,10 @@ export const useIslandStore = defineStore("island", () => {
     showAiBubble,
     dismissAiBubble,
     analyzeClipError,
+    updateInfo,
+    updateChecking,
+    updateMsg,
+    checkUpdate,
     pomodoro,
     pomoRemaining,
     pomoStart,

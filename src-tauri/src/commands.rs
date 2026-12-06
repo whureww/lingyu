@@ -104,3 +104,121 @@ pub fn toggle_island_visible(app: AppHandle) {
 pub fn quit_app(app: AppHandle) {
     app.exit(0);
 }
+
+// ==================== 检查更新 ====================
+
+use serde::Serialize;
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheck {
+    pub has_update: bool,
+    /// 最新版本号（不含 v 前缀）；无更新时为当前版本
+    pub version: String,
+    pub notes: String,
+    pub url: String,
+    /// gitee / github / none
+    pub source: String,
+}
+
+fn version_newer(candidate: &str, current: &str) -> bool {
+    let parse = |v: &str| -> Vec<u64> {
+        v.trim()
+            .trim_start_matches(['v', 'V'])
+            .split('.')
+            .map(|s| s.trim().parse::<u64>().unwrap_or(0))
+            .collect()
+    };
+    let (a, b) = (parse(candidate), parse(current));
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+/// 拉取 releases/latest JSON，失败返回 None（由调用方走备用通道）
+fn fetch_latest_json(
+    client: &reqwest::blocking::Client,
+    url: &str,
+) -> Option<serde_json::Value> {
+    let resp = client
+        .get(url)
+        .header("User-Agent", "LingYu-Update-Check")
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json::<serde_json::Value>().ok()
+}
+
+fn parse_release(j: &serde_json::Value, current: &str, source: &str) -> UpdateCheck {
+    let tag = j["tag_name"].as_str().unwrap_or("").trim().to_string();
+    let url = j["html_url"]
+        .as_str()
+        .unwrap_or(if source == "gitee" {
+            "https://gitee.com/xqsliy/lingyu/releases"
+        } else {
+            "https://github.com/whureww/lingyu/releases"
+        })
+        .to_string();
+    let notes = j["body"].as_str().unwrap_or("").to_string();
+    let clean = tag.trim_start_matches(['v', 'V']).to_string();
+    if !clean.is_empty() && version_newer(&tag, current) {
+        UpdateCheck {
+            has_update: true,
+            version: clean,
+            notes,
+            url,
+            source: source.into(),
+        }
+    } else {
+        UpdateCheck {
+            has_update: false,
+            version: current.to_string(),
+            notes: String::new(),
+            url: String::new(),
+            source: source.into(),
+        }
+    }
+}
+
+/// 检查更新：Gitee 主通道，GitHub 备用通道。
+/// releases/latest 接口自动取最新非预发布版本
+#[tauri::command]
+pub async fn check_update(current: String) -> UpdateCheck {
+    fn update_none(version: &str) -> UpdateCheck {
+        UpdateCheck {
+            has_update: false,
+            version: version.to_string(),
+            notes: String::new(),
+            url: String::new(),
+            source: "none".into(),
+        }
+    }
+    let current2 = current.clone();
+    match tauri::async_runtime::spawn_blocking(move || {
+        let client = reqwest::blocking::Client::new();
+        if let Some(j) =
+            fetch_latest_json(&client, "https://gitee.com/api/v5/repos/xqsliy/lingyu/releases/latest")
+        {
+            return parse_release(&j, &current, "gitee");
+        }
+        if let Some(j) =
+            fetch_latest_json(&client, "https://api.github.com/repos/whureww/lingyu/releases/latest")
+        {
+            return parse_release(&j, &current, "github");
+        }
+        update_none(&current)
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => update_none(&current2),
+    }
+}

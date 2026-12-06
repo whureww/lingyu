@@ -12,6 +12,13 @@ async function toggleAutostart() {
   autostart.value = await invoke<boolean>("autostart_toggle");
 }
 
+/** 打开最新版发布页下载 */
+function openReleasePage() {
+  if (island.updateInfo?.url) {
+    void invoke("open_url", { url: island.updateInfo.url });
+  }
+}
+
 onMounted(async () => {
   autostart.value = await invoke<boolean>("autostart_status");
   version.value = await getVersion().catch(() => "0.1.0");
@@ -25,6 +32,22 @@ onMounted(async () => {
       <button class="toggle-pill" :class="{ on: autostart }" @click="toggleAutostart">
         {{ autostart ? "开" : "关" }}
       </button>
+    </div>
+
+    <div class="quick-row">
+      <span class="quick-label">检查更新</span>
+      <span class="update-value">
+        <template v-if="island.updateInfo">
+          <span class="update-new">新版本 v{{ island.updateInfo.version }}</span>
+          <button class="update-btn" @click="openReleasePage">前往下载</button>
+        </template>
+        <template v-else>
+          <button class="update-btn" :disabled="island.updateChecking" @click="island.checkUpdate(false)">
+            {{ island.updateChecking ? "检查中…" : "检查更新" }}
+          </button>
+          <span v-if="island.updateMsg" class="update-hint">{{ island.updateMsg }}</span>
+        </template>
+      </span>
     </div>
 
     <div class="quick-row">
@@ -56,3 +79,37 @@ onMounted(async () => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.update-value {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.update-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: #e8e8ee;
+  font-size: 12px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.update-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+.update-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.update-new {
+  color: #8ce99a;
+  font-size: 12px;
+}
+.update-hint {
+  color: rgba(232, 232, 238, 0.55);
+  font-size: 11px;
+}
+</style>

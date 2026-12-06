@@ -182,6 +182,10 @@ function ctxOutsideClose(e: MouseEvent) {
 function onAiBubbleClick() {
   if (island.aiBubble?.kind === "error") {
     island.analyzeClipError();
+  } else if (island.aiBubble?.kind === "update") {
+    // 更新提醒：点击进设置页查看并下载
+    island.dismissAiBubble();
+    island.openWidget("settings");
   } else {
     island.dismissAiBubble();
   }
