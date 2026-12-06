@@ -108,6 +108,7 @@ pub fn quit_app(app: AppHandle) {
 // ==================== 检查更新 ====================
 
 use serde::Serialize;
+use tauri::Emitter;
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -221,4 +222,110 @@ pub async fn check_update(current: String) -> UpdateCheck {
         Ok(r) => r,
         Err(_) => update_none(&current2),
     }
+}
+
+// ==================== 应用内下载与静默安装 ====================
+
+use std::io::Read as _;
+use std::io::Write as _;
+
+/// 下载单个通道：成功且文件 > 1MB 返回 true
+fn try_download(
+    app: &AppHandle,
+    client: &reqwest::blocking::Client,
+    url: &str,
+    dest: &std::path::Path,
+) -> bool {
+    let Ok(mut resp) = client.get(url).timeout(std::time::Duration::from_secs(600)).send() else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let total = resp.content_length().unwrap_or(0);
+    let Ok(mut file) = std::fs::File::create(dest) else {
+        return false;
+    };
+    let mut buf = [0u8; 65536];
+    let mut got = 0u64;
+    let mut last_pct = 255u8;
+    loop {
+        let n = match resp.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        if file.write_all(&buf[..n]).is_err() {
+            return false;
+        }
+        got += n as u64;
+        if total > 0 {
+            let pct = ((got * 100 / total) as u8).min(100);
+            if pct != last_pct {
+                last_pct = pct;
+                let _ = app.emit("update-download-progress", serde_json::json!({ "percent": pct }));
+            }
+        }
+    }
+    // 有效性：安装包至少 1MB（避免把 404 页面当安装包存下来）
+    got > 1024 * 1024
+}
+
+/// 应用内下载新版本安装包（Gitee 直链优先，GitHub 备用），返回本地文件路径。
+/// 下载过程通过 update-download-progress 事件推送百分比
+#[tauri::command]
+pub async fn download_update(app: AppHandle, version: String) -> Result<String, String> {
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let v = version.trim().trim_start_matches(['v', 'V']).to_string();
+        if v.is_empty() {
+            return Err("版本号无效".into());
+        }
+        let dir = app
+            .path()
+            .app_local_data_dir()
+            .map_err(|e| e.to_string())?
+            .join("update");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let dest = dir.join(format!("LingYu-{v}-setup.exe"));
+        let client = reqwest::blocking::Client::new();
+        let urls = [
+            format!("https://gitee.com/xqsliy/lingyu/releases/download/v{v}/LingYu-{v}-setup.exe"),
+            format!("https://github.com/whureww/lingyu/releases/download/v{v}/LingYu-{v}-setup.exe"),
+        ];
+        for url in &urls {
+            if try_download(&app, &client, url, &dest) {
+                return Ok(dest.to_string_lossy().into_owned());
+            }
+        }
+        Err("下载失败：所有通道均不可用，请检查网络".into())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    res
+}
+
+/// 运行已下载的安装包静默安装：/CLOSEAPPLICATIONS 关闭当前版本，
+/// /RESTARTAPPLICATIONS 在安装完成后自动重启新版
+#[tauri::command]
+pub fn install_update(app: AppHandle, path: String) -> Result<(), String> {
+    let p = std::path::PathBuf::from(&path);
+    if !p.exists() {
+        return Err("安装包不存在，请重新下载".into());
+    }
+    std::process::Command::new(&p)
+        .args([
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/CLOSEAPPLICATIONS",
+            "/RESTARTAPPLICATIONS",
+        ])
+        .spawn()
+        .map_err(|e| format!("启动安装程序失败: {e}"))?;
+    // 给安装进程一点启动时间，随后退出自身；RestartManager 兜底关闭并重启新版
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        app.exit(0);
+    });
+    Ok(())
 }

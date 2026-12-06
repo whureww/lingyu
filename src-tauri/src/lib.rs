@@ -108,6 +108,8 @@ pub fn run() {
             commands::toggle_island_visible,
             commands::quit_app,
             commands::check_update,
+            commands::download_update,
+            commands::install_update,
             clipboard::get_clipboard_history,
             clipboard::copy_clipboard_text,
             monitor::get_monitor_stats,

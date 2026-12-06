@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useIslandStore } from "../store/island";
 
 const island = useIslandStore();
@@ -14,21 +15,48 @@ const signedToday = computed(() => {
   return island.growth.lastSignDate === today;
 });
 
-async function toggleAutostart() {
-  autostart.value = await invoke<boolean>("autostart_toggle");
-}
+// ---- 应用内更新：下载 → 安装（静默 + 自动重启新版） ----
+const dlState = ref<"idle" | "downloading" | "ready" | "error">("idle");
+const dlProgress = ref(0);
+const dlPath = ref("");
+const dlError = ref("");
+let unlistenProgress: UnlistenFn | null = null;
 
-/** 打开最新版发布页下载 */
-function openReleasePage() {
-  if (island.updateInfo?.url) {
-    void invoke("open_url", { url: island.updateInfo.url });
+async function startDownload() {
+  if (!island.updateInfo) return;
+  dlState.value = "downloading";
+  dlProgress.value = 0;
+  try {
+    dlPath.value = await invoke<string>("download_update", {
+      version: island.updateInfo.version,
+    });
+    dlState.value = "ready";
+  } catch (e) {
+    dlError.value = String(e);
+    dlState.value = "error";
   }
 }
 
+function startInstall() {
+  void invoke("install_update", { path: dlPath.value });
+}
+
 onMounted(async () => {
+  unlistenProgress = await listen<{ percent: number }>(
+    "update-download-progress",
+    (e) => {
+      dlProgress.value = e.payload.percent;
+    },
+  );
   autostart.value = await invoke<boolean>("autostart_status");
   version.value = await getVersion().catch(() => "0.1.0");
 });
+
+onUnmounted(() => unlistenProgress?.());
+
+async function toggleAutostart() {
+  autostart.value = await invoke<boolean>("autostart_toggle");
+}
 </script>
 
 <template>
@@ -44,8 +72,21 @@ onMounted(async () => {
       <span class="quick-label">检查更新</span>
       <span class="update-value">
         <template v-if="island.updateInfo">
-          <span class="update-new">新版本 v{{ island.updateInfo.version }}</span>
-          <button class="update-btn" @click="openReleasePage">前往下载</button>
+          <template v-if="dlState === 'ready'">
+            <button class="update-btn install" @click="startInstall">安装更新并重启</button>
+          </template>
+          <template v-else-if="dlState === 'downloading'">
+            <span class="dl-progress">
+              <span class="dl-bar"><span class="dl-bar-fill" :style="{ width: dlProgress + '%' }" /></span>
+              <span class="dl-pct">下载中 {{ dlProgress }}%</span>
+            </span>
+          </template>
+          <template v-else>
+            <button class="update-btn install" @click="startDownload">
+              {{ dlState === "error" ? "重新下载" : `下载更新 v${island.updateInfo.version}` }}
+            </button>
+            <span v-if="dlState === 'error'" class="update-hint dl-error">{{ dlError }}</span>
+          </template>
         </template>
         <template v-else>
           <button class="update-btn" :disabled="island.updateChecking" @click="island.checkUpdate(false)">
@@ -148,6 +189,43 @@ onMounted(async () => {
 }
 .update-btn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.16);
+}
+.update-btn.install {
+  background: linear-gradient(135deg, #ff8fbe, #ff6b9d);
+  border-color: transparent;
+  color: #fff;
+  font-weight: 600;
+}
+.update-btn.install:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+.dl-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dl-bar {
+  width: 120px;
+  height: 7px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  display: inline-block;
+}
+.dl-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #ff8fbe, #ffd43b);
+  transition: width 0.25s;
+}
+.dl-pct {
+  font-size: 11px;
+  color: rgba(232, 232, 238, 0.8);
+  min-width: 60px;
+}
+.dl-error {
+  color: #ff8787;
 }
 .update-btn:disabled {
   opacity: 0.5;
