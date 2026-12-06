@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useIslandStore } from "../store/island";
 
 const island = useIslandStore();
@@ -27,6 +27,21 @@ const festival = computed(() => {
 const festivalClass = computed(() => (festival.value ? `fest-${festival.value}` : ""));
 const level = computed(() => island.growth.level);
 
+// 升级小动画：levelUpTick 变化后播 3 秒 level-up 弹跳 + 星星爆闪
+const levelUp = ref(false);
+let levelUpTimer: number | undefined;
+watch(
+  () => island.levelUpTick,
+  () => {
+    levelUp.value = true;
+    window.clearTimeout(levelUpTimer);
+    levelUpTimer = window.setTimeout(() => {
+      levelUp.value = false;
+    }, 3000);
+  },
+);
+onUnmounted(() => window.clearTimeout(levelUpTimer));
+
 // 眼珠跟随鼠标：光标去哪，AI 看哪
 const pupilDx = ref(0);
 const pupilDy = ref(0);
@@ -53,7 +68,7 @@ onUnmounted(() => window.removeEventListener("mousemove", onMouseMove));
   <div
     ref="root"
     class="mascot"
-    :class="[state, moodClass, festivalClass]"
+    :class="[state, moodClass, festivalClass, { 'level-up': levelUp }]"
     title="AI 助手（点击对话，拖文件投喂）"
     @click.stop="island.openWidget('ai')"
   >
@@ -116,6 +131,19 @@ onUnmounted(() => window.removeEventListener("mousemove", onMouseMove));
         <path d="M8 11 Q20 6.5 32 11 L31 13.8 Q20 9.8 9 13.8 Z" />
         <circle cx="20" cy="3.5" r="2.2" />
       </g>
+      <!-- 小星星（Lv.5）：额头印记 -->
+      <g v-if="level >= 5" class="acc-star">
+        <path
+          d="M20 13.2 L21.1 16.2 L24.2 16.2 L21.7 18.1 L22.7 21.1 L20 19.3 L17.3 21.1 L18.3 18.1 L15.8 16.2 L18.9 16.2 Z"
+        />
+      </g>
+      <!-- 皇冠（Lv.6）：叠加在小黄帽上方 -->
+      <g v-if="level >= 6" class="acc-crown">
+        <path d="M11 2.2 L14.5 5.5 L17.5 1.5 L20 5 L22.5 1.5 L25.5 5.5 L29 2.2 L28.2 8 L11.8 8 Z" />
+        <circle cx="11" cy="2.2" r="1.3" />
+        <circle cx="20" cy="1.6" r="1.3" />
+        <circle cx="29" cy="2.2" r="1.3" />
+      </g>
       <!-- 圣诞帽（12-25） -->
       <g class="santa">
         <path d="M9 11.5 Q20 -2 33 11 Q21 6.5 9 11.5 Z" />
@@ -144,6 +172,9 @@ onUnmounted(() => window.removeEventListener("mousemove", onMouseMove));
     >
       <i /><i /><i /><i /><i /><i />
     </span>
+    <!-- 升级星星爆闪 + Lv UP 飘字 -->
+    <span v-if="levelUp" class="levelup-burst"><i /><i /><i /><i /><i /><i /></span>
+    <span v-if="levelUp" class="levelup-text">LEVEL UP!</span>
     <!-- 圣诞飘雪 -->
     <span v-if="festival === 'xmas'" class="snow">
       <i /><i /><i /><i /><i /><i />

@@ -362,6 +362,7 @@ export const useIslandStore = defineStore("island", () => {
 
   /** 设置待发送提示词并打开 AI 卡片 */
   function askAi(prompt: string) {
+    completeTask("ai");
     aiPendingPrompt.value = prompt;
     openWidget("ai");
   }
@@ -479,8 +480,9 @@ export const useIslandStore = defineStore("island", () => {
 
   /** 番茄钟自然到点后自动切换阶段 */
   function pomoFinishCurrent() {
-    addGrowthPoints(10);
     if (pomodoro.phase === "focus") {
+      addExp(10);
+      completeTask("pomo");
       pomodoro.rounds += 1;
       showAiBubble({ kind: "done", text: `第 ${pomodoro.rounds} 个番茄完成！休息一下吧~` }, 20000);
       pomoStart("break", 5);
@@ -543,49 +545,190 @@ export const useIslandStore = defineStore("island", () => {
     window.setInterval(() => void refreshBatteries(), 30000);
   }
 
-  // ---- 团子养成：成长值换等级，等级解锁配饰 ----
-  const ACCESSORY_NAME: Record<number, string> = { 2: "蝴蝶结", 3: "圆框眼镜", 4: "小黄帽" };
-  const growth = reactive(loadGrowth());
+  // ---- 团子养成：经验等级 + 每日签到 + 每日任务 ----
+  const LEVEL_CAP = 10;
+  const LEVEL_TITLES: Record<number, string> = {
+    1: "初来乍到",
+    2: "蝴蝶结团子",
+    3: "学者团子",
+    4: "小黄帽团子",
+    5: "星星团子",
+    6: "皇冠团子",
+    7: "元老团子",
+    8: "传说团子",
+    9: "圣团子",
+    10: "满级团子王",
+  };
+  const ACCESSORY_NAME: Record<number, string> = {
+    2: "蝴蝶结",
+    3: "圆框眼镜",
+    4: "小黄帽",
+    5: "小星星",
+    6: "皇冠",
+  };
+  const TASK_NAME: Record<string, string> = {
+    pomo: "完成一个番茄钟",
+    feed: "投喂团子一次",
+    ai: "和 AI 聊一次天",
+  };
 
-  function loadGrowth() {
+  /** 到达某级所需的累计经验：第 n 级升级需要 100 + (n-1)*50（100/150/200/250…） */
+  function expForLevel(lv: number): number {
+    let acc = 0;
+    for (let n = 1; n < lv; n++) acc += 100 + (n - 1) * 50;
+    return acc;
+  }
+
+  interface GrowthSave {
+    exp: number;
+    level: number;
+    lastSignDate: string;
+    signStreak: number;
+    taskDate: string;
+    tasks: { pomo: boolean; feed: boolean; ai: boolean };
+  }
+
+  function loadGrowth(): GrowthSave {
+    const fresh: GrowthSave = {
+      exp: 0,
+      level: 1,
+      lastSignDate: "",
+      signStreak: 0,
+      taskDate: "",
+      tasks: { pomo: false, feed: false, ai: false },
+    };
     try {
       const raw = localStorage.getItem("island-growth");
       if (raw) {
-        const p = JSON.parse(raw);
+        const p = JSON.parse(raw) as Record<string, unknown>;
+        // 旧版存档（points + level 封顶 4）迁移：points 直接转为累计经验，等级按新曲线重算
         if (typeof p.points === "number" && p.points >= 0) {
-          return { points: p.points, level: Math.min(4, Math.floor(p.points / 100) + 1) };
+          fresh.exp = p.points;
+        }
+        if (
+          typeof p.exp === "number" &&
+          p.exp >= 0 &&
+          typeof p.taskDate === "string"
+        ) {
+          fresh.exp = p.exp;
+          fresh.lastSignDate = String(p.lastSignDate ?? "");
+          fresh.signStreak = typeof p.signStreak === "number" ? p.signStreak : 0;
+          fresh.taskDate = p.taskDate;
+          const t = (p.tasks ?? {}) as Record<string, boolean>;
+          fresh.tasks = { pomo: !!t.pomo, feed: !!t.feed, ai: !!t.ai };
         }
       }
     } catch {
       // 数据损坏则从头养成
     }
-    return { points: 0, level: 1 };
+    fresh.level = levelFromExp(fresh.exp);
+    return fresh;
   }
 
-  /** 成长值来源：每日开机 +10、完成番茄 +10、投喂文件 +10；每 100 点升一级（上限 Lv.4） */
-  function addGrowthPoints(n: number, notify = true) {
-    growth.points += n;
-    const lv = Math.min(4, Math.floor(growth.points / 100) + 1);
-    if (lv > growth.level) {
-      growth.level = lv;
+  /** 由累计经验推导等级 */
+  function levelFromExp(exp: number): number {
+    let lv = 1;
+    while (lv < LEVEL_CAP && exp >= expForLevel(lv + 1)) lv += 1;
+    return lv;
+  }
+
+  const growth = reactive(loadGrowth());
+  /** 升级动画驱动：每次升级 +1，MascotBadge 监听后播 3 秒小动画 */
+  const levelUpTick = ref(0);
+
+  /** 当前等级信息：lv / 本级起始累计经验 base / 本级所需 need */
+  function levelInfo() {
+    const lv = growth.level;
+    const base = expForLevel(lv);
+    const need = lv >= LEVEL_CAP ? 0 : 100 + (lv - 1) * 50;
+    return { lv, base, need };
+  }
+
+  /** 经验进度（供设置页进度条）：cur / need / percent / 称号 */
+  const growthProgress = computed(() => {
+    const { lv, base, need } = levelInfo();
+    const cur = lv >= LEVEL_CAP ? 1 : growth.exp - base;
+    const pct = lv >= LEVEL_CAP ? 100 : Math.min(100, Math.round((cur / Math.max(1, need)) * 100));
+    return {
+      lv,
+      cur: lv >= LEVEL_CAP ? growth.exp : cur,
+      need: lv >= LEVEL_CAP ? growth.exp : need,
+      pct,
+      title: LEVEL_TITLES[lv] ?? "",
+      maxed: lv >= LEVEL_CAP,
+    };
+  });
+
+  function saveGrowth() {
+    localStorage.setItem(
+      "island-growth",
+      JSON.stringify({
+        exp: growth.exp,
+        level: growth.level,
+        lastSignDate: growth.lastSignDate,
+        signStreak: growth.signStreak,
+        taskDate: growth.taskDate,
+        tasks: growth.tasks,
+      }),
+    );
+  }
+
+  /** 加经验：升级时弹气泡 + 庆祝动画（MascotBadge 监听 levelUpTick 播专属小动画） */
+  function addExp(n: number, notify = true) {
+    const before = growth.level;
+    growth.exp += n;
+    growth.level = levelFromExp(growth.exp);
+    if (growth.level > before) {
+      levelUpTick.value += 1;
+      const reward = ACCESSORY_NAME[growth.level];
       if (notify) {
         showAiBubble(
           {
             kind: "done",
-            text: `团子升到 Lv.${lv} 啦！解锁新配饰：${ACCESSORY_NAME[lv] ?? "神秘礼物"}`,
+            text: `团子升到 Lv.${growth.level}（${LEVEL_TITLES[growth.level] ?? ""}）啦！${reward ? `解锁新配饰：${reward}` : "可喜可贺可口可乐"}`,
           },
           12000,
         );
-        pomodoro.celebrate = true;
-        window.setTimeout(() => {
-          pomodoro.celebrate = false;
-        }, 4000);
       }
+      pomodoro.celebrate = true;
+      window.setTimeout(() => {
+        pomodoro.celebrate = false;
+      }, 4000);
     }
-    localStorage.setItem(
-      "island-growth",
-      JSON.stringify({ points: growth.points, level: growth.level }),
+    saveGrowth();
+  }
+
+  /** 每日签到：+20 基础经验，连续签到每天额外 +2（封顶 +40） */
+  function signToday() {
+    const today = new Date().toISOString().slice(0, 10);
+    if (growth.lastSignDate === today) return;
+    const yest = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    growth.signStreak = growth.lastSignDate === yest ? growth.signStreak + 1 : 1;
+    growth.lastSignDate = today;
+    const xp = 20 + Math.min(growth.signStreak - 1, 10) * 2;
+    addExp(xp);
+    showAiBubble(
+      { kind: "done", text: `签到成功！连续签到 ${growth.signStreak} 天，团子 +${xp} 经验` },
+      8000,
     );
+  }
+
+  /** 每日任务：按天刷新，完成各 +15 经验 */
+  function refreshTasks() {
+    const today = new Date().toISOString().slice(0, 10);
+    if (growth.taskDate !== today) {
+      growth.taskDate = today;
+      growth.tasks = { pomo: false, feed: false, ai: false };
+      saveGrowth();
+    }
+  }
+
+  function completeTask(id: keyof GrowthSave["tasks"]) {
+    refreshTasks();
+    if (growth.tasks[id]) return;
+    growth.tasks[id] = true;
+    addExp(15);
+    showAiBubble({ kind: "done", text: `任务完成「${TASK_NAME[id]}」，团子 +15 经验！` }, 6000);
   }
 
   // ---- 每日开机欢迎 + 整点小剧场 ----
@@ -600,7 +743,7 @@ export const useIslandStore = defineStore("island", () => {
     const today = d.toDateString();
     if (localStorage.getItem("island-greet-date") === today) return;
     localStorage.setItem("island-greet-date", today);
-    addGrowthPoints(10, false);
+    addExp(10, false);
     const h = d.getHours();
     const hello =
       h < 5
@@ -722,7 +865,8 @@ export const useIslandStore = defineStore("island", () => {
       // 消化一会儿再打嗝：肚子鼓鼓的一小段动画时间
       window.setTimeout(() => {
         feeding.value = false;
-        addGrowthPoints(10);
+        addExp(10);
+        completeTask("feed");
         showAiBubble({ kind: "done", text: "嗝~ 消化好了！总结这就来：" }, 8000);
         const sizeKb = Math.max(1, Math.round(file.size / 1024));
         const body = file.is_text
@@ -847,7 +991,13 @@ export const useIslandStore = defineStore("island", () => {
     feedFile,
     mascotMood,
     growth,
-    addGrowthPoints,
+    growthProgress,
+    levelUpTick,
+    levelCap: LEVEL_CAP,
+    levelTitles: LEVEL_TITLES,
+    taskNames: TASK_NAME,
+    signToday,
+    completeTask,
     phone,
     phoneReplyCtx,
     showPhoneToast,
