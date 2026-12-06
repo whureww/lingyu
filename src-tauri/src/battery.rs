@@ -75,7 +75,17 @@ pub fn battery_status_blocking() -> Vec<BatteryInfo> {
         out.push(w);
     }
 
-    merge_with_cache(out)
+    let mut merged = merge_with_cache(out);
+
+    // ---- 2.4G 无线外设（罗技 HID++ / SONiX 键盘接收器私有协议）----
+    // 不进缓存直连上报：设备关机后立即消失，避免残留
+    let hid_vendor = query_hid_vendor_batteries();
+    for v in hid_vendor {
+        if !merged.iter().any(|b| b.name == v.name) {
+            merged.push(v);
+        }
+    }
+    merged
 }
 
 /// 经典蓝牙（BTHENUM）电量：Windows 把 AVRCP/HFP 读到的电量写在每个服务节点的
@@ -305,6 +315,825 @@ fn query_classic_bt_batteries() -> (Vec<BatteryInfo>, Vec<String>) {
         }
         (out, offline)
     }
+}
+
+// ==================== 2.4G 无线外设（接收器私有协议） ====================
+// 无线鼠标/键盘通常走 2.4G USB 接收器而非蓝牙，Windows 不为其暴露电量属性。
+// 参考BatteryHub 实现两套协议：罗技 HID++（Unifying/Bolt/Lightspeed 接收器）
+// 与 SONiX 兼容键盘 dongle（AJAZZ/MCHOSE/EPOMAKER 等大量国产键盘共用）
+
+/// HID 接口采集列表项
+#[allow(dead_code)]
+#[doc(hidden)]
+pub struct HidCollInfo {
+    pub path: String,
+    pub vid: u16,
+    pub pid: u16,
+    pub iface: i32,
+    pub page: u16,
+    pub usage: u16,
+    pub in_len: u16,
+    pub out_len: u16,
+    pub product: String,
+}
+
+/// 枚举当前所有 HID 接口采集（独占占用的设备从路径恢复 VID/PID）
+#[doc(hidden)]
+pub fn enum_hid_collections_debug() -> Vec<HidCollInfo> {
+    enum_hid_collections()
+}
+
+fn enum_hid_collections() -> Vec<HidCollInfo> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
+        SetupDiGetDeviceInterfaceDetailW, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT,
+        SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W, SETUP_DI_GET_CLASS_DEVS_FLAGS,
+    };
+    use windows::Win32::Devices::HumanInterfaceDevice::{
+        HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData,
+        HidD_GetProductString, HidP_GetCaps, HIDD_ATTRIBUTES, HIDP_CAPS,
+    };
+    use windows::Win32::Foundation::{GetLastError, ERROR_SHARING_VIOLATION, INVALID_HANDLE_VALUE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES,
+    };
+
+    let mut out = Vec::new();
+    unsafe {
+        let hid_guid = HidD_GetHidGuid();
+        let Ok(di) = SetupDiGetClassDevsW(
+            Some(&hid_guid),
+            None,
+            None,
+            SETUP_DI_GET_CLASS_DEVS_FLAGS(DIGCF_PRESENT.0 | DIGCF_DEVICEINTERFACE.0),
+        ) else {
+            return out;
+        };
+
+        let mut idx = 0u32;
+        loop {
+            let mut ifd = SP_DEVICE_INTERFACE_DATA {
+                cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+                InterfaceClassGuid: windows::core::GUID::zeroed(),
+                Flags: 0,
+                Reserved: 0,
+            };
+            if SetupDiEnumDeviceInterfaces(di, None, &hid_guid, idx, &mut ifd).is_err() {
+                break;
+            }
+            idx += 1;
+
+            let mut need = 0u32;
+            let _ = SetupDiGetDeviceInterfaceDetailW(di, &ifd, None, 0, Some(&mut need), None);
+            if need == 0 {
+                continue;
+            }
+            let mut buf = vec![0u8; need as usize];
+            let det = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+            *(det as *mut u32) = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+            if SetupDiGetDeviceInterfaceDetailW(di, &ifd, Some(det), need, None, None).is_err() {
+                continue;
+            }
+            let path_ptr = (det as *const u8).add(4) as *const u16;
+            let mut plen = 0usize;
+            while *path_ptr.add(plen) != 0 {
+                plen += 1;
+            }
+            let path = String::from_utf16_lossy(std::slice::from_raw_parts(path_ptr, plen));
+            let low = path.to_lowercase();
+            let from_path = |tag: &str| -> u16 {
+                let p = low.find(tag).map(|i| i + tag.len()).unwrap_or(0);
+                u16::from_str_radix(&low[p..p + 4], 16).unwrap_or(0)
+            };
+
+            let Ok(h) = CreateFileW(
+                &windows::core::HSTRING::from(&path),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            ) else {
+                // 被厂商软件独占：从路径恢复 VID/PID，无报表信息
+                if GetLastError() == ERROR_SHARING_VIOLATION {
+                    let (vid, pid) = (from_path("vid_"), from_path("pid_"));
+                    if vid != 0 || pid != 0 {
+                        out.push(HidCollInfo {
+                            path,
+                            vid,
+                            pid,
+                            iface: parse_iface(&low),
+                            page: 0,
+                            usage: 0,
+                            in_len: 0,
+                            out_len: 0,
+                            product: String::new(),
+                        });
+                    }
+                }
+                continue;
+            };
+
+            let mut vid = 0u16;
+            let mut pid = 0u16;
+            let mut caps = HIDP_CAPS::default();
+            let mut product = String::new();
+            let mut pp = windows::Win32::Devices::HumanInterfaceDevice::PHIDP_PREPARSED_DATA(0);
+            let mut a = HIDD_ATTRIBUTES {
+                Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
+                ..Default::default()
+            };
+            if HidD_GetAttributes(h, &mut a) {
+                vid = a.VendorID;
+                pid = a.ProductID;
+            }
+            if HidD_GetPreparsedData(h, &mut pp) {
+                let _ = HidP_GetCaps(pp, &mut caps);
+                HidD_FreePreparsedData(pp);
+            }
+            let mut wbuf = [0u16; 127];
+            if HidD_GetProductString(h, wbuf.as_mut_ptr().cast(), 254) {
+                let l = wbuf.iter().position(|&c| c == 0).unwrap_or(0);
+                product = String::from_utf16_lossy(&wbuf[..l]);
+            }
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+
+            if vid == 0 && pid == 0 {
+                continue;
+            }
+            out.push(HidCollInfo {
+                path,
+                vid,
+                pid,
+                iface: parse_iface(&low),
+                page: caps.UsagePage,
+                usage: caps.Usage,
+                in_len: caps.InputReportByteLength,
+                out_len: caps.OutputReportByteLength,
+                product,
+            });
+        }
+        let _ = SetupDiDestroyDeviceInfoList(di);
+    }
+    out
+}
+
+fn parse_iface(low: &str) -> i32 {
+    low.find("&mi_")
+        .and_then(|i| i32::from_str_radix(&low[i + 4..i + 6], 16).ok())
+        .unwrap_or(-1)
+}
+
+/// 打开的 HID 设备句柄（OVERLAPPED 读写带超时，防止设备无响应时阻塞）
+#[doc(hidden)]
+pub struct HidDev {
+    h: windows::Win32::Foundation::HANDLE,
+    in_len: usize,
+    out_len: usize,
+}
+
+impl HidDev {
+    #[doc(hidden)]
+    pub fn debug_wrap(h: windows::Win32::Foundation::HANDLE, in_len: u16, out_len: u16) -> Self {
+        HidDev {
+            h,
+            in_len: in_len as usize,
+            out_len: out_len as usize,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn debug_open(path: &str, in_len: u16, out_len: u16) -> Option<Self> {
+        HidDev::open(path, in_len, out_len)
+    }
+
+    /// 发送 feature report（buf 首字节为 report id），长度须等于集合的 feature 长度
+    #[doc(hidden)]
+    pub fn debug_set_feature(&self, buf: &[u8]) -> bool {
+        use windows::Win32::Devices::HumanInterfaceDevice::HidD_SetFeature;
+        unsafe { HidD_SetFeature(self.h, buf.as_ptr() as *const _, buf.len() as u32) }
+    }
+
+    /// 读取 feature report（返回完整缓冲，首字节为 report id）
+    #[doc(hidden)]
+    pub fn debug_get_feature(&self, len: usize) -> Option<Vec<u8>> {
+        use windows::Win32::Devices::HumanInterfaceDevice::HidD_GetFeature;
+        let mut buf = vec![0u8; len];
+        if unsafe { HidD_GetFeature(self.h, buf.as_mut_ptr() as *mut _, buf.len() as u32) } {
+            Some(buf)
+        } else {
+            None
+        }
+    }
+    fn open(path: &str, in_len: u16, out_len: u16) -> Option<Self> {
+        use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+        use windows::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        let h = unsafe {
+            CreateFileW(
+                &windows::core::HSTRING::from(path),
+                (GENERIC_READ.0 | GENERIC_WRITE.0) as u32,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                None,
+            )
+        }
+        .ok()?;
+        if h == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        Some(HidDev {
+            h,
+            in_len: in_len as usize,
+            out_len: out_len as usize,
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn flush(&self) {
+        use windows::Win32::Devices::HumanInterfaceDevice::HidD_FlushQueue;
+        unsafe { HidD_FlushQueue(self.h) };
+    }
+
+    #[doc(hidden)]
+    pub fn write(&self, buf: &[u8]) -> bool {
+        use windows::Win32::Foundation::{GetLastError, ERROR_IO_PENDING, WAIT_OBJECT_0};
+        use windows::Win32::Storage::FileSystem::WriteFile;
+        use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+        if self.out_len == 0 {
+            return false;
+        }
+        let Ok(ev) = (unsafe { CreateEventW(None, true, false, None) }) else {
+            return false;
+        };
+        let mut ov = OVERLAPPED::default();
+        ov.hEvent = ev;
+        let started = unsafe { WriteFile(self.h, Some(buf), None, Some(&mut ov)) };
+        if started.is_err() && unsafe { GetLastError() } != ERROR_IO_PENDING {
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(ev) };
+            return false;
+        }
+        let w = unsafe { WaitForSingleObject(ev, 500) };
+        let mut got = 0u32;
+        let ok = if w == WAIT_OBJECT_0 {
+            unsafe { GetOverlappedResult(self.h, &ov, &mut got, false).is_ok() }
+        } else {
+            unsafe { CancelIoEx(self.h, Some(&ov)) };
+            unsafe { GetOverlappedResult(self.h, &ov, &mut got, true).is_ok() }
+        };
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(ev) };
+        ok
+    }
+
+    /// 读一条输入报表（完整原始数据，含 report id 字节），超时返回 None
+    #[doc(hidden)]
+    pub fn read(&self, timeout_ms: u32) -> Option<Vec<u8>> {
+        use windows::Win32::Foundation::{GetLastError, ERROR_IO_PENDING, WAIT_OBJECT_0};
+        use windows::Win32::Storage::FileSystem::ReadFile;
+        use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+        if self.in_len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; self.in_len];
+        let Ok(ev) = (unsafe { CreateEventW(None, true, false, None) }) else {
+            return None;
+        };
+        let mut ov = OVERLAPPED::default();
+        ov.hEvent = ev;
+        let started = unsafe { ReadFile(self.h, Some(&mut buf), None, Some(&mut ov)) };
+        if started.is_err() && unsafe { GetLastError() } != ERROR_IO_PENDING {
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(ev) };
+            return None;
+        }
+        let w = unsafe { WaitForSingleObject(ev, timeout_ms) };
+        let mut got = 0u32;
+        let done = if w == WAIT_OBJECT_0 {
+            unsafe { GetOverlappedResult(self.h, &ov, &mut got, false).is_ok() }
+        } else {
+            unsafe { CancelIoEx(self.h, Some(&ov)) };
+            // 取消后再等一次：报表可能恰好已完成
+            unsafe { GetOverlappedResult(self.h, &ov, &mut got, true).is_ok() }
+        };
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(ev) };
+        if done && got > 0 {
+            buf.truncate(got as usize);
+            Some(buf)
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for HidDev {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::Foundation::CloseHandle(self.h) };
+    }
+}
+
+/// 去掉 report id 0 字节（无编号报表），返回有效负载
+fn strip_report_id(raw: &[u8]) -> &[u8] {
+    if raw.first() == Some(&0) {
+        &raw[1..]
+    } else {
+        raw
+    }
+}
+
+/// 名称保证含设备类型关键词（前端据此选图标）
+fn ensure_kind_keyword(name: &str, keyword: &str) -> String {
+    let n = name.to_lowercase();
+    let has = match keyword {
+        "鼠标" => n.contains("mouse") || n.contains("mice"),
+        "键盘" => n.contains("keyboard") || n.contains("keys"),
+        "耳机" => n.contains("headset") || n.contains("headphone"),
+        _ => false,
+    } || name.contains(keyword);
+    if has {
+        name.to_string()
+    } else {
+        format!("{} {}", name, keyword)
+    }
+}
+
+// ---- SONiX 兼容键盘 dongle：[20 01 00 ... 校验和] → [20 01 00 电量 ...] ----
+
+/// iface < 0：任意接口的厂商采集都接受
+const SONIX_DONGLES: &[(u16, u16, i32)] = &[
+    (0x05AC, 0x024F, 3),  // AJAZZ AK820 MAX / AULA F108 Pro / MCHOSE（实测 VK99Pro）
+    (0x0C45, 0xFEFE, 3),  // AJAZZ AK980 V2
+    (0x0C45, 0xFDFD, 3),  // AJAZZ AK820 Pro
+    (0x342D, 0xE479, -1), // EPOMAKER P75
+    (0x342D, 0xE411, 1),  // RSQ_20055_2.4G
+    (0x342D, 0xE489, 2),  // EPOMAKER Galaxy100
+    (0x342D, 0xE485, -1), // RK R75
+    (0x342D, 0xE4BC, -1), // Redragon Arlokks K742B
+    (0x342D, 0xE4C2, -1), // M1 V5 VIA
+    (0x342D, 0xE407, -1), // Lucky65V2
+    (0x388D, 0x0003, -1), // Lofree Flow2
+    (0x0DB0, 0x0CA0, -1), // MSI FORGE TKL W
+    (0x36B0, 0x30BD, -1), // Essential75
+    (0x342D, 0xE51A, -1), // NUT65
+    (0x342D, 0xE487, -1), // RK 2.4G Dongle
+    (0x342D, 0xE537, -1), // WEIKAV MAX102
+    (0x19F5, 0x3245, -1), // NuPhy Air75V2
+    (0x362D, 0xD028, -1), // SKN Qinglong
+    (0x362D, 0xD030, -1), // Lemokey Link
+    (0x362D, 0xD101, -1), // Wireless Link
+    (0x342D, 0xE49F, -1), // Spade65-QMK-2.4GHz
+    (0x0DB0, 0x8A8F, -1), // MSI FORGE GK600
+    (0x373B, 0x111F, -1), // ATK A87Pro
+    (0x55D4, 0x0664, -1), // W-SOFLE
+    (0xFFFE, 0x003D, -1), // CM81 Zeno
+    (0xFFFE, 0x0047, -1), // Vortex NS75
+    (0x373B, 0x1053, -1), // MAD60
+    (0x6D66, 0x8888, -1), // Zoom 75
+    (0x373B, 0x1151, -1), // ATK A98 Pro
+    (0x373B, 0x1193, -1), // REKT Hiro 60
+    (0x373B, 0x11FF, -1), // ATK YOGO 75 PRO
+    (0x6D66, 0x8572, -1), // Meletrix Zoom64
+    (0x36B0, 0x3122, -1), // CIDOO QK104PRO
+    (0x342D, 0xE4C5, -1), // M1 V5 VIA 2.4G KB
+    (0x342D, 0xE471, -1), // EPOMAKER TIDE 75
+    (0x19F5, 0x32F5, -1), // NuPhy Halo75 V2
+    (0x36B0, 0x3035, -1), // CIDOO QK61
+    (0x36B0, 0x3005, -1), // Linky87
+    (0x342D, 0xEA80, -1), // IO Custom 68
+    (0x36B0, 0x2003, -1), // wireless 2.4G Dongle
+    (0x362D, 0xD107, -1), // JZM5
+];
+
+const SONIX_PAYLOAD: usize = 32;
+
+fn sonix_query_level(d: &HidDev) -> Option<u8> {
+    let mut req = vec![0u8; 1 + SONIX_PAYLOAD]; // [0] = report id 0
+    req[1] = 0x20;
+    req[2] = 0x01;
+    let sum: u8 = req[1..1 + SONIX_PAYLOAD - 1].iter().sum();
+    req[1 + SONIX_PAYLOAD - 1] = sum;
+    d.flush();
+    if !d.write(&req) {
+        return None;
+    }
+    let end = Instant::now() + Duration::from_millis(500);
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let raw = d.read(left.as_millis() as u32)?;
+        let p = strip_report_id(&raw);
+        if p.len() < 4 {
+            continue;
+        }
+        if p[0] == 0x20 && p[1] == 0x01 && p[2] == 0x00 {
+            return Some(p[3]);
+        }
+    }
+}
+
+fn query_sonix_batteries(colls: &[HidCollInfo]) -> Vec<BatteryInfo> {
+    let mut out = Vec::new();
+    for (vid, pid, iface) in SONIX_DONGLES {
+        for c in colls.iter() {
+            if c.vid != *vid || c.pid != *pid || c.page != 0xFF60 || c.usage != 0x0061 {
+                continue;
+            }
+            if *iface >= 0 && c.iface != *iface {
+                continue;
+            }
+            if c.in_len != 1 + SONIX_PAYLOAD as u16 || c.out_len != 1 + SONIX_PAYLOAD as u16 {
+                continue;
+            }
+            let Some(dev) = HidDev::open(&c.path, c.in_len, c.out_len) else {
+                continue;
+            };
+            // 2.4G 链路唤醒期间第一条请求可能无应答，重试一次
+            let Some(level) = sonix_query_level(&dev).or_else(|| sonix_query_level(&dev)) else {
+                continue;
+            };
+            if !(1..=100).contains(&level) {
+                continue; // 0 = 键盘关机/超范围/其他模式
+            }
+            let mut name = c.product.clone();
+            for suf in [" 2.4G", " Wireless Receiver"] {
+                if let Some(stripped) = name.strip_suffix(suf) {
+                    name = stripped.to_string();
+                }
+            }
+            if name.trim().is_empty() {
+                name = "无线键盘".into();
+            }
+            out.push(BatteryInfo {
+                name: ensure_kind_keyword(&name, "键盘"),
+                percentage: level as u32,
+                charging: false,
+                is_internal: false,
+            });
+            break;
+        }
+    }
+    out
+}
+
+// ---- 罗技 HID++ 2.0（Unifying/Bolt/Lightspeed 接收器与直连设备） ----
+
+const HIDPP_SW_ID: u8 = 0x0D;
+
+enum HidppReply {
+    Reply(Vec<u8>), // 报文参数（自第 4 字节起）
+    Error(u8),      // HID++ 错误码
+    Silence,        // 无应答
+}
+
+struct HidppDevs {
+    short: Option<HidDev>,
+    long: Option<HidDev>,
+}
+
+impl HidppDevs {
+    /// 发送 HID++ 请求并等待匹配应答
+    fn request(
+        &self,
+        idx: u8,
+        b2: u8,
+        b3: u8,
+        params: &[u8],
+        force_short: bool,
+        timeout_ms: u32,
+    ) -> HidppReply {
+        let use_long = self.long.is_some() && !force_short;
+        if !use_long && self.short.is_none() {
+            return HidppReply::Silence;
+        }
+        let len = if use_long { 20 } else { 7 };
+        let mut msg = vec![0u8; len];
+        msg[0] = if use_long { 0x11 } else { 0x10 };
+        msg[1] = idx;
+        msg[2] = b2;
+        msg[3] = b3;
+        for (i, v) in params.iter().enumerate() {
+            if 4 + i < len {
+                msg[4 + i] = *v;
+            }
+        }
+        if let Some(d) = &self.long {
+            d.flush();
+        }
+        if let Some(d) = &self.short {
+            d.flush();
+        }
+        let write_dev = if use_long { self.long.as_ref() } else { self.short.as_ref() };
+        if !write_dev.map(|d| d.write(&msg)).unwrap_or(false) {
+            return HidppReply::Silence;
+        }
+        let end = Instant::now() + Duration::from_millis(timeout_ms as u64);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return HidppReply::Silence;
+            }
+            for dev in [&self.long, &self.short].into_iter().flatten() {
+                // 15ms 切片轮询两个通道，直到超时
+                while let Some(raw) = dev.read(left.as_millis().min(15) as u32) {
+                    if raw.len() < 7 || (raw[0] != 0x10 && raw[0] != 0x11) || raw[1] != idx {
+                        continue;
+                    }
+                    if raw[2] == b2 && raw[3] == b3 {
+                        return HidppReply::Reply(raw[4..].to_vec());
+                    }
+                    if (raw[2] == 0xFF || raw[2] == 0x8F) && raw[3] == b2 && raw[4] == b3 {
+                        return HidppReply::Error(raw[5]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// HID++ 2.0 调用：feature + 功能号。应答参数
+    fn call(&self, idx: u8, feature: u8, func: u8, params: &[u8]) -> Option<Vec<u8>> {
+        match self.request(idx, feature, (func << 4) | HIDPP_SW_ID, params, false, 500) {
+            HidppReply::Reply(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// 通过根 feature (0x0000) 查询 featureId 的短索引
+    fn feature_index(&self, idx: u8, feature_id: u16) -> u8 {
+        self.call(idx, 0x00, 0, &[(feature_id >> 8) as u8, feature_id as u8])
+            .and_then(|p| p.first().copied())
+            .unwrap_or(0)
+    }
+}
+
+/// 锂电池电压 → 电量（鼠标/键盘通用曲线）
+fn li_ion_percent(mv: i32) -> u32 {
+    const V: [i32; 13] = [4186, 4067, 3989, 3922, 3859, 3811, 3778, 3751, 3717, 3671, 3646, 3579, 3500];
+    const P: [i32; 13] = [100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 5, 2, 0];
+    interpolate(mv, &V, &P)
+}
+
+fn interpolate(mv: i32, v: &[i32], p: &[i32]) -> u32 {
+    if mv >= v[0] {
+        return p[0] as u32;
+    }
+    for i in 1..v.len() {
+        if mv >= v[i] {
+            let span = (v[i - 1] - v[i]).max(1);
+            let pct = p[i] + (p[i - 1] - p[i]) * (mv - v[i]) / span;
+            return pct.clamp(0, 100) as u32;
+        }
+    }
+    p[v.len() - 1] as u32
+}
+
+/// 统一电池 / 电量状态 / 电压三种 feature 依次尝试
+fn read_battery_hidpp20(h: &HidppDevs, idx: u8) -> Option<(u32, bool)> {
+    // UNIFIED_BATTERY (0x1004) get_status
+    let f = h.feature_index(idx, 0x1004);
+    if f != 0 {
+        if let Some(p) = h.call(idx, f, 1, &[]) {
+            if p.len() >= 3 {
+                let (soc, level, st) = (p[0], p[1], p[2]);
+                let pct = if (1..=100).contains(&soc) {
+                    soc as u32
+                } else if level & 8 != 0 {
+                    100
+                } else if level & 4 != 0 {
+                    60
+                } else if level & 2 != 0 {
+                    20
+                } else if level != 0 {
+                    5
+                } else {
+                    0
+                };
+                if pct > 0 {
+                    return Some((pct, st == 1 || st == 2 || st == 3));
+                }
+            }
+        }
+    }
+    // BATTERY_LEVEL_STATUS (0x1000) get_battery_level_status
+    let f = h.feature_index(idx, 0x1000);
+    if f != 0 {
+        if let Some(r) = h.call(idx, f, 0, &[]) {
+            if r.len() >= 3 {
+                let (pct, st) = (r[0], r[2]);
+                let mut pct = if pct <= 100 { pct as u32 } else { 0 };
+                let charging = (1..=4).contains(&st);
+                if pct == 0 && st == 3 {
+                    pct = 100; // 充电完成显示满电
+                }
+                if pct > 0 {
+                    return Some((pct, charging));
+                }
+            }
+        }
+    }
+    // BATTERY_VOLTAGE (0x1001) get_battery_info
+    let f = h.feature_index(idx, 0x1001);
+    if f != 0 {
+        if let Some(r) = h.call(idx, f, 0, &[]) {
+            if r.len() >= 3 {
+                let mv = ((r[0] as i32) << 8) | r[1] as i32;
+                let charging = r[2] & 0x80 != 0;
+                if mv > 0 {
+                    return Some((li_ion_percent(mv), charging));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 读设备名（DEVICE_NAME 0x0005）与类型
+fn read_name_hidpp20(h: &HidppDevs, idx: u8) -> (Option<String>, u8) {
+    let f = h.feature_index(idx, 0x0005);
+    if f == 0 {
+        return (None, 0);
+    }
+    let mut name = String::new();
+    if let Some(r) = h.call(idx, f, 0, &[]) {
+        let len = r[0] as usize;
+        while name.len() < len {
+            let offset = name.len() as u8;
+            match h.call(idx, f, 1, &[offset]) {
+                Some(chunk) if !chunk.is_empty() => {
+                    let before = name.len();
+                    for ch in chunk {
+                        if name.len() >= len || ch == 0 {
+                            break;
+                        }
+                        name.push(ch as char);
+                    }
+                    if name.len() == before {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+    }
+    let mut kind = 0u8;
+    if let Some(r) = h.call(idx, f, 2, &[]) {
+        kind = r[0];
+    }
+    (Some(name), kind)
+}
+
+/// HID++ 1.0 老设备：寄存器 0x0D（百分比）或 0x07（1..7 档位）
+fn read_battery_hidpp10(h: &HidppDevs, idx: u8) -> Option<(u32, bool)> {
+    match h.request(idx, 0x81, 0x0D, &[], true, 500) {
+        HidppReply::Reply(p) if p.len() >= 3 && p[0] > 0 && p[0] <= 100 => {
+            return Some((p[0] as u32, (0x21..=0x26).contains(&p[2])));
+        }
+        _ => {}
+    }
+    match h.request(idx, 0x81, 0x07, &[], true, 500) {
+        HidppReply::Reply(p) if p.len() >= 2 && p[0] > 0 => {
+            const PCT: [u32; 8] = [0, 5, 10, 20, 35, 50, 75, 100];
+            return Some((PCT[(p[0] as usize).min(7)], (0x21..=0x26).contains(&p[1])));
+        }
+        _ => {}
+    }
+    None
+}
+
+/// 罗技 HID++ 设备分组键（同一物理设备的短/长采集归一组）
+fn logitech_group_key(path: &str) -> String {
+    let p = path.to_lowercase();
+    let parts: Vec<&str> = p.split('#').collect();
+    if parts.len() < 3 {
+        return p;
+    }
+    let mut hw = parts[1].to_string();
+    let mut inst = parts[2].to_string();
+    if let Some(col) = hw.find("&col") {
+        hw.truncate(col);
+    }
+    if let Some(amp) = inst.rfind('&') {
+        inst.truncate(amp);
+    }
+    format!("{}#{}", hw, inst)
+}
+
+fn query_logitech_batteries(colls: &[HidCollInfo]) -> Vec<BatteryInfo> {
+    let mut out = Vec::new();
+    let shorts: Vec<&HidCollInfo> = colls
+        .iter()
+        .filter(|c| c.vid == 0x046D && c.page == 0xFF00 && c.usage == 0x0001 && c.out_len == 7)
+        .collect();
+    let longs: Vec<&HidCollInfo> = colls
+        .iter()
+        .filter(|c| c.vid == 0x046D && c.page == 0xFF00 && c.usage == 0x0002 && c.out_len == 20)
+        .collect();
+    if shorts.is_empty() && longs.is_empty() {
+        return out;
+    }
+
+    // 按物理设备分组
+    let mut groups: Vec<String> = Vec::new();
+    for c in shorts.iter().chain(longs.iter()) {
+        let k = logitech_group_key(&c.path);
+        if !groups.contains(&k) {
+            groups.push(k);
+        }
+    }
+    for key in groups {
+        let s = shorts.iter().find(|c| logitech_group_key(&c.path) == key);
+        let l = longs.iter().find(|c| logitech_group_key(&c.path) == key);
+        let short_dev = s.and_then(|c| HidDev::open(&c.path, c.in_len, c.out_len));
+        let long_dev = l.and_then(|c| HidDev::open(&c.path, c.in_len, c.out_len));
+        if short_dev.is_none() && long_dev.is_none() {
+            continue;
+        }
+        let hidpp = HidppDevs {
+            short: short_dev,
+            long: long_dev,
+        };
+        let product = s.or(l).map(|c| c.product.clone()).unwrap_or_default();
+        let is_receiver = product.contains("Receiver");
+
+        // 直连设备（USB 线/蓝牙）ping 0xFF 应答；接收器则探测 1..6 号槽位
+        let path = s.or(l).map(|c| c.path.clone()).unwrap_or_default();
+        let bluetooth = path.contains("{00001812-") || path.contains("{00001124-");
+        let direct = bluetooth
+            || (!is_receiver
+                && matches!(
+                    hidpp.request(0xFF, 0x00, 0x10 | HIDPP_SW_ID, &[0, 0, 0x5A], false, 400),
+                    HidppReply::Reply(ref p) if p.len() >= 3 && p[0] >= 2
+                ));
+        let indices: Vec<u8> = if direct {
+            vec![0xFF]
+        } else {
+            vec![1, 2, 3, 4, 5, 6]
+        };
+
+        for idx in indices {
+            // 接收器槽位无设备时约 20ms 返回错误，睡醒的设备给 1s 唤醒时间
+            let timeout = if idx == 0xFF { 400 } else { 1000 };
+            let r = hidpp.request(idx, 0x00, 0x10 | HIDPP_SW_ID, &[0, 0, 0x5A], false, timeout);
+            match &r {
+                HidppReply::Reply(p) if p.len() >= 3 && p[0] >= 2 => {
+                    let (dev_name, kind) = read_name_hidpp20(&hidpp, idx);
+                    let mut name = dev_name.unwrap_or_default();
+                    if name.is_empty() {
+                        name = "罗技无线设备".into();
+                    } else if !(name.starts_with("Logitech")
+                        || name.starts_with("G ")
+                        || name.starts_with("MX")
+                        || name.starts_with("罗技"))
+                    {
+                        name = format!("Logitech {}", name);
+                    }
+                    let Some((pct, charging)) = read_battery_hidpp20(&hidpp, idx)
+                        .or_else(|| read_battery_hidpp10(&hidpp, idx))
+                    else {
+                        continue;
+                    };
+                    let name = match kind {
+                        0x00 | 0x02 => ensure_kind_keyword(&name, "键盘"),
+                        0x03..=0x05 => ensure_kind_keyword(&name, "鼠标"),
+                        0x08 => ensure_kind_keyword(&name, "耳机"),
+                        _ => name,
+                    };
+                    out.push(BatteryInfo {
+                        name,
+                        percentage: pct,
+                        charging,
+                        is_internal: false,
+                    });
+                }
+                HidppReply::Error(0x01) => {
+                    // HID++ 1.0 设备
+                    if let Some((pct, charging)) = read_battery_hidpp10(&hidpp, idx) {
+                        out.push(BatteryInfo {
+                            name: "罗技无线设备".into(),
+                            percentage: pct,
+                            charging,
+                            is_internal: false,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// 汇总 2.4G 接收器外设电量（罗技 HID++ + SONiX 兼容键盘）
+fn query_hid_vendor_batteries() -> Vec<BatteryInfo> {
+    let colls = enum_hid_collections();
+    let mut out = query_logitech_batteries(&colls);
+    out.extend(query_sonix_batteries(&colls));
+    out
 }
 
 /// 把本轮结果与「最后已知电量」缓存合并：本轮没读到的设备保留 10 分钟内的旧值
