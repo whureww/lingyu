@@ -22,6 +22,8 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
+; 应用内静默更新时：不询问直接关闭占用文件的旧版程序（重启由下方 Run 条目负责）
+CloseApplications=force
 
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
@@ -49,6 +51,10 @@ Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; \
 Filename: "{app}\{#MyAppExe}"; \
   Description: "运行{#MyAppName}"; \
   Flags: nowait postinstall skipifsilent unchecked
+
+; 静默安装（应用内更新）结束后自动启动新版
+Filename: "{app}\{#MyAppExe}"; \
+  Flags: nowait runasoriginaluser skipifnotsilent
 
 [Code]
 const

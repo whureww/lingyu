@@ -20,6 +20,7 @@ const dlState = ref<"idle" | "downloading" | "ready" | "error">("idle");
 const dlProgress = ref(0);
 const dlPath = ref("");
 const dlError = ref("");
+const dlInstalling = ref(false);
 let unlistenProgress: UnlistenFn | null = null;
 
 async function startDownload() {
@@ -38,8 +39,10 @@ async function startDownload() {
 }
 
 function startInstall() {
+  dlInstalling.value = true;
   void invoke("install_update", { path: dlPath.value }).catch((e) => {
     dlError.value = String(e);
+    dlInstalling.value = false;
   });
 }
 
@@ -75,8 +78,13 @@ async function toggleAutostart() {
       <span class="update-value">
         <template v-if="island.updateInfo">
           <template v-if="dlState === 'ready'">
-            <button class="update-btn install" @click="startInstall">安装更新并重启</button>
-            <span v-if="dlError" class="update-hint dl-error">{{ dlError }}</span>
+            <template v-if="dlInstalling">
+              <span class="dl-pct">正在安装，完成后将自动重启…</span>
+            </template>
+            <template v-else>
+              <button class="update-btn install" @click="startInstall">安装更新并重启</button>
+              <span v-if="dlError" class="update-hint dl-error">{{ dlError }}</span>
+            </template>
           </template>
           <template v-else-if="dlState === 'downloading'">
             <span class="dl-progress">
