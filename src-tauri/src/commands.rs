@@ -141,11 +141,27 @@ fn version_newer(candidate: &str, current: &str) -> bool {
     false
 }
 
-/// 拉取 releases/latest JSON，失败返回 None（由调用方走备用通道）
-fn fetch_latest_json(
+/// 版本号排序键（最多取 4 段数字，如 0.1.8 → (0,1,8,0)）
+fn version_key(v: &str) -> (u64, u64, u64, u64) {
+    let nums: Vec<u64> = v
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split('.')
+        .map(|s| s.trim().parse::<u64>().unwrap_or(0))
+        .collect();
+    (
+        nums.first().copied().unwrap_or(0),
+        nums.get(1).copied().unwrap_or(0),
+        nums.get(2).copied().unwrap_or(0),
+        nums.get(3).copied().unwrap_or(0),
+    )
+}
+
+/// 拉取 Release 列表（按创建时间排序的原始数组）
+fn fetch_releases_list(
     client: &reqwest::blocking::Client,
     url: &str,
-) -> Option<serde_json::Value> {
+) -> Option<Vec<serde_json::Value>> {
     let resp = client
         .get(url)
         .header("User-Agent", "LingYu-Update-Check")
@@ -155,7 +171,30 @@ fn fetch_latest_json(
     if !resp.status().is_success() {
         return None;
     }
-    resp.json::<serde_json::Value>().ok()
+    resp.json::<Vec<serde_json::Value>>().ok()
+}
+
+/// 从 Release 列表中取版本号最高的一个并与当前版本比较。
+/// 不依赖 latest 接口：Gitee 的 latest 按"创建时间"返回，替换附件重建旧版 Release 时会错乱
+fn pick_latest_release(list: &[serde_json::Value], source: &str) -> Option<serde_json::Value> {
+    let mut best: Option<((u64, u64, u64, u64), &serde_json::Value)> = None;
+    for j in list {
+        let tag = j["tag_name"].as_str().unwrap_or("").trim();
+        if tag.is_empty() {
+            continue;
+        }
+        if j.get("prerelease").and_then(|p| p.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        if j.get("draft").and_then(|p| p.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let key = version_key(tag);
+        if best.as_ref().map(|(b, _)| key > *b).unwrap_or(true) {
+            best = Some((key, j));
+        }
+    }
+    best.map(|(_, j)| j.clone())
 }
 
 fn parse_release(j: &serde_json::Value, current: &str, source: &str) -> UpdateCheck {
@@ -190,7 +229,7 @@ fn parse_release(j: &serde_json::Value, current: &str, source: &str) -> UpdateCh
 }
 
 /// 检查更新：Gitee 主通道，GitHub 备用通道。
-/// releases/latest 接口自动取最新非预发布版本
+/// 拉 Release 列表按版本号取最高，避免 latest 接口受 Release 创建时间影响
 #[tauri::command]
 pub async fn check_update(current: String) -> UpdateCheck {
     fn update_none(version: &str) -> UpdateCheck {
@@ -205,15 +244,17 @@ pub async fn check_update(current: String) -> UpdateCheck {
     let current2 = current.clone();
     match tauri::async_runtime::spawn_blocking(move || {
         let client = reqwest::blocking::Client::new();
-        if let Some(j) =
-            fetch_latest_json(&client, "https://gitee.com/api/v5/repos/xqsliy/lingyu/releases/latest")
-        {
-            return parse_release(&j, &current, "gitee");
+        let gitee_list = "https://gitee.com/api/v5/repos/xqsliy/lingyu/releases?per_page=20&page=1&direction=desc";
+        if let Some(list) = fetch_releases_list(&client, gitee_list) {
+            if let Some(j) = pick_latest_release(&list, "gitee") {
+                return parse_release(&j, &current, "gitee");
+            }
         }
-        if let Some(j) =
-            fetch_latest_json(&client, "https://api.github.com/repos/whureww/lingyu/releases/latest")
-        {
-            return parse_release(&j, &current, "github");
+        let gh_list = "https://api.github.com/repos/whureww/lingyu/releases?per_page=20";
+        if let Some(list) = fetch_releases_list(&client, gh_list) {
+            if let Some(j) = pick_latest_release(&list, "github") {
+                return parse_release(&j, &current, "github");
+            }
         }
         update_none(&current)
     })
