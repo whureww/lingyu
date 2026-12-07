@@ -346,27 +346,33 @@ pub async fn download_update(app: AppHandle, version: String) -> Result<String, 
 }
 
 /// 运行已下载的安装包静默安装：/CLOSEAPPLICATIONS 关闭当前版本，
-/// /RESTARTAPPLICATIONS 在安装完成后自动重启新版
+/// /RESTARTAPPLICATIONS 在安装完成后自动重启新版。
+/// 安装包要求管理员权限，须用 ShellExecuteW 触发 UAC 提权
+/// （Command::new 对 requireAdministrator 的 exe 会直接失败 ELEVATION_REQUIRED）
 #[tauri::command]
-pub fn install_update(app: AppHandle, path: String) -> Result<(), String> {
+pub fn install_update(_app: AppHandle, path: String) -> Result<(), String> {
+    use windows::core::w;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
     let p = std::path::PathBuf::from(&path);
     if !p.exists() {
         return Err("安装包不存在，请重新下载".into());
     }
-    std::process::Command::new(&p)
-        .args([
-            "/VERYSILENT",
-            "/SUPPRESSMSGBOXES",
-            "/NORESTART",
-            "/CLOSEAPPLICATIONS",
-            "/RESTARTAPPLICATIONS",
-        ])
-        .spawn()
-        .map_err(|e| format!("启动安装程序失败: {e}"))?;
-    // 给安装进程一点启动时间，随后退出自身；RestartManager 兜底关闭并重启新版
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(1200));
-        app.exit(0);
-    });
+    let hinst = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &windows::core::HSTRING::from(p.as_os_str()),
+            w!("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS"),
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW 返回值 > 32 表示成功
+    if (hinst.0 as isize) <= 32 {
+        return Err("启动安装程序失败（请确认允许了管理员权限弹窗）".into());
+    }
+    // 不自退出：安装器的 RestartManager 会关闭本应用并在完成后重启新版
     Ok(())
 }

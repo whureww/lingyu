@@ -38,7 +38,9 @@ async function startDownload() {
 }
 
 function startInstall() {
-  void invoke("install_update", { path: dlPath.value });
+  void invoke("install_update", { path: dlPath.value }).catch((e) => {
+    dlError.value = String(e);
+  });
 }
 
 onMounted(async () => {
@@ -74,6 +76,7 @@ async function toggleAutostart() {
         <template v-if="island.updateInfo">
           <template v-if="dlState === 'ready'">
             <button class="update-btn install" @click="startInstall">安装更新并重启</button>
+            <span v-if="dlError" class="update-hint dl-error">{{ dlError }}</span>
           </template>
           <template v-else-if="dlState === 'downloading'">
             <span class="dl-progress">
