@@ -2,7 +2,7 @@ import { computed, reactive, ref, watch } from "vue";
 import { defineStore } from "pinia";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
-import { emit as tauriEmit } from "@tauri-apps/api/event";
+import { emit as tauriEmit, listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 export type IslandMode = "compact" | "expanded" | "widget";
@@ -882,6 +882,348 @@ export const useIslandStore = defineStore("island", () => {
     }
   }
 
+  // ---- 宠物自主模式：隔 8~15 分钟团子自己活动一次（看屏幕/逛网页/陪聊） ----
+  const petAutonomous = ref(localStorage.getItem("island-pet-auto") === "1");
+  let lastAutoAt = 0;
+  let autoBusy = false;
+
+  function togglePetAutonomous(): boolean {
+    petAutonomous.value = !petAutonomous.value;
+    localStorage.setItem("island-pet-auto", petAutonomous.value ? "1" : "0");
+    if (petAutonomous.value) {
+      lastAutoAt = 0;
+      // 打开开关后 ~20 秒触发第一次活动（不等 60s 轮询）
+      window.setTimeout(() => void petAutonomousTick(), 20000);
+    }
+    return petAutonomous.value;
+  }
+
+  async function petAutonomousTick() {
+    if (!petAutonomous.value || autoBusy) return;
+    if (aiState.value !== "idle") {
+      petTrace(`自主跳过：aiState=${aiState.value}`);
+      return;
+    }
+    if (aiBubble.value) {
+      petTrace("自主跳过：气泡展示中");
+      return; // 有气泡正在展示时不打扰
+    }
+    const now = Date.now();
+    const interval = 8 * 60000 + Math.floor(Math.random() * 7 * 60000);
+    if (lastAutoAt && now - lastAutoAt < interval) return;
+    lastAutoAt = now;
+    petTrace("自主活动触发");
+    autoBusy = true;
+    aiState.value = "thinking";
+    try {
+      const timeStr = new Date().toLocaleString("zh-CN", { hour12: false });
+      const mood = mascotMood.value;
+      const prompt =
+        `【自主活动】现在是 ${timeStr}，主人暂时没在跟我说话，我的状态：${mood}。\n` +
+        "按照系统提示里的活动菜单挑一样感兴趣的，做成一整套（打开→看→互动→点评，通常 2~5 步），" +
+        "优先结合记忆里主人的喜好。最后汇报要说出你看到/发现的具体内容，别只说\"我打开了xx\"。最多 5 次工具。";
+      const reply = await invoke<{ content: string }>("ai_agent_send", {
+        messages: [{ role: "user", content: prompt }],
+        mode: "auto",
+      });
+      const text = reply.content.trim();
+      if (text) {
+        showAiBubble({ kind: "done", text }, 12000);
+        addExp(3);
+      }
+    } catch (e) {
+      const s = String(e);
+      if (s.includes("API Key")) {
+        petAutonomous.value = false;
+        localStorage.setItem("island-pet-auto", "0");
+        showAiBubble({ kind: "error", text: "团子想自己活动，但还没配置 AI 接口，先去 AI 设置填好 API Key 吧" }, 10000);
+      }
+    } finally {
+      aiState.value = "idle";
+      autoBusy = false;
+    }
+  }
+
+  if (getCurrentWebviewWindow().label === "main") {
+    window.setInterval(() => void petAutonomousTick(), 60000);
+  }
+
+  // ---- 持续任务引擎：模型 start_activity 后每 30 秒自动推进，岛收起也照跑 ----
+  const petTask = ref<{ desc: string; steps: number } | null>(null);
+  // ---- 代主人值守：布防后 3 分钟无操作解锁代回复，检测到主人回来立即停 ----
+  // 布防状态持久化：应用重启/页面热重载后不丢
+  const petStandby = reactive({
+    armed: localStorage.getItem("island-pet-standby") === "1",
+    replying: false,
+  });
+  let petBusy = false;
+  let tickCount = 0;
+  let taskFailCount = 0;
+  let standbyRounds = 0; // 已执行的值守轮数
+  const standbySession: string[] = []; // 本次值守每轮汇报，主人回来时汇总播报
+  // 调试时间线：持久化到 localStorage + 落盘 pet_debug.log（应用重启后仍可回溯）
+  const petLog: string[] = (() => {
+    try {
+      const raw = localStorage.getItem("island-pet-log");
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  })();
+  function petTrace(msg: string) {
+    const line = `${new Date().toLocaleTimeString("zh-CN", { hour12: false })} ${msg}`;
+    petLog.push(line);
+    if (petLog.length > 60) petLog.shift();
+    try {
+      localStorage.setItem("island-pet-log", JSON.stringify(petLog));
+    } catch {
+      // 写满忽略
+    }
+    (window as unknown as { __petLog?: string[] }).__petLog = petLog;
+    void invoke("pet_log_write", { line }).catch(() => {});
+  }
+
+  /** 手动布防/撤防（设置页开关，不经过模型） */
+  function togglePetStandby(): boolean {
+    petStandby.armed = !petStandby.armed;
+    if (!petStandby.armed) petStandby.replying = false;
+    localStorage.setItem("island-pet-standby", petStandby.armed ? "1" : "0");
+    petTrace(`布防切换：armed=${petStandby.armed}`);
+    showAiBubble(
+      {
+        kind: petStandby.armed ? "update" : "done",
+        text: petStandby.armed
+          ? "好，你去忙吧～3 分钟没回我，我就替你盯着微信/QQ 礼貌回复哦"
+          : "值守撤啦",
+      },
+      12000,
+    );
+    return petStandby.armed;
+  }
+
+  function savePetTask(t: { desc: string; steps: number } | null) {
+    if (t) localStorage.setItem("island-pet-task", JSON.stringify(t));
+    else localStorage.removeItem("island-pet-task");
+  }
+
+  function stopPetTask() {
+    if (petTask.value) showAiBubble({ kind: "done", text: "持续任务停下来啦" }, 8000);
+    petTask.value = null;
+    savePetTask(null);
+  }
+
+  /** 持续任务推进一步：交给 auto 模式（安全白名单），任务可自行宣布完成 */
+  async function petTaskStep(desc: string, steps: number) {
+    const reply = await invoke<{ content: string }>("ai_agent_send", {
+      messages: [
+        {
+          role: "user",
+          content:
+            `【持续任务·第${steps}步】任务：${desc}。检查当前进展并继续推进（look_screen 看状态、滚动/按键/切窗口/开网页等都在安全白名单内）。` +
+            "如果任务已自然完成或再继续没有意义，明确回复「任务完成」并调用 stop_activity。" +
+            "最多 3 次工具，最后用一句不超过 40 字的话汇报进展。",
+        },
+      ],
+      mode: "auto",
+    });
+    return reply.content.trim();
+  }
+
+  /** 值守一轮：查微信/QQ 未读并代回复（standby 模式解锁输入工具） */
+  async function petStandbyRound() {
+    const reply = await invoke<{ content: string }>("ai_agent_send", {
+      messages: [
+        {
+          role: "user",
+          content:
+            "【代主人值守】检查微信/QQ 有没有新消息。上一轮已经激活过 QQ 时直接 activate_window('QQ')，不必再 list_windows。" +
+            "look_screen 看当前界面：若是消息列表（主面板）而非聊天对话界面，先 mouse_click 点击有未读标记的会话条目打开聊天界面，再 look_screen 确认底部输入框出现；列表里没有未读会话就直接汇报安静，什么都不要动。" +
+            "只要发现新消息，一律逐条回复：用团子的口吻写一句简短、自然、有变化的应酬话（措辞别重复，可带表情符号），" +
+            "对方追问身份也照样应酬（如「我是他家的小团子呀，他忙完就来」），不要因为内容而沉默。" +
+            "发送用 send_text(text)：自动定位输入框、点击、打字、回车，无需坐标；聊天界面没打开时严禁 send_text；报错就按错误提示处理；" +
+            "发送后必须 look_screen 核对聊天记录里出现你发的消息，没出现就再 send_text 一次（最多重试 2 次），" +
+            "没亲眼看到发出严禁谎报已发送。" +
+            "绝不替主人做承诺、谈正事、发文件、转账。最多 6 次工具。" +
+            "最后汇报必须包含三件事：这轮替主人回了什么话、对方说了什么、有没有还没回的新消息。没消息就只说安静。",
+        },
+      ],
+      mode: "standby",
+    });
+    return reply.content.trim();
+  }
+
+  async function petEngineTick() {
+    if (petBusy) return;
+    tickCount += 1;
+
+    // 1) 持续任务推进
+    if (petTask.value) {
+      const t = petTask.value;
+      petBusy = true;
+      aiState.value = "thinking";
+      try {
+        t.steps += 1;
+        savePetTask(t);
+        const text = await petTaskStep(t.desc, t.steps);
+        if (text) showAiBubble({ kind: "done", text }, 10000);
+        taskFailCount = 0;
+        if (/任务完成|做完了|已完成/.test(text)) {
+          petTask.value = null;
+          savePetTask(null);
+        }
+      } catch {
+        taskFailCount += 1;
+        if (taskFailCount >= 3) {
+          petTask.value = null;
+          savePetTask(null);
+          showAiBubble({ kind: "error", text: "持续任务连续出错，先停下来了，回头再让我继续吧" }, 10000);
+        }
+      } finally {
+        aiState.value = "idle";
+        petBusy = false;
+      }
+    }
+
+    // 2) 代主人值守状态机：3 分钟无操作 → 接管；真实操作（排除团子自己的注入，由 Rust 侧精确记录）→ 停
+    try {
+      const idle = await invoke<number>("get_idle_ms");
+      const lastInject = await invoke<number>("pet_last_inject_at");
+      const injectDiffSec = lastInject > 0 ? Math.round((Date.now() - lastInject) / 1000) : 9999;
+      if (petStandby.armed && !petStandby.replying && idle >= 180000) {
+        petStandby.replying = true;
+        standbyRounds = 0;
+        standbySession.length = 0;
+        petTrace(`接管：idle=${Math.round(idle / 1000)}s`);
+        showAiBubble({ kind: "update", text: "3 分钟没回我，我开始替你盯着消息啦；你一回来我就停" }, 12000);
+      }
+      const userReallyBack = idle < 30000 && injectDiffSec > 45;
+      if (petStandby.replying && userReallyBack) {
+        // 只停当前值守，布防保持常开（撤防需手动操作）
+        petStandby.replying = false;
+        petTrace(`判定主人回来：idle=${Math.round(idle / 1000)}s 距团子上次注入=${injectDiffSec}s（值守结束，布防保持）`);
+        const report = standbySession.length
+          ? standbySession.slice(-3).join("；").slice(0, 220)
+          : "期间没有新消息，一切安静";
+        showAiBubble({ kind: "done", text: `回来啦！值守汇报：${report}` }, 30000);
+      }
+      // 固定冷却节拍：距团子最近一次模拟输入超过 12 秒即可开下一轮（tick 每 30 秒检查）
+      if (petStandby.replying && idle >= 15000 && injectDiffSec > 12) {
+        petTrace(`值守轮${standbyRounds + 1}启动：idle=${Math.round(idle / 1000)}s`);
+        petBusy = true;
+        aiState.value = "thinking";
+        try {
+          const text = await petStandbyRound();
+          standbyRounds += 1;
+          petTrace(`值守轮完成：${text.slice(0, 60)}`);
+          standbySession.push(text.slice(0, 80));
+          if (text && !/安静|没有新消息|无新消息/.test(text)) {
+            showAiBubble({ kind: "done", text }, 10000);
+          }
+        } catch (e) {
+          petTrace(`值守轮失败：${String(e).slice(0, 80)}`);
+          showAiBubble({ kind: "error", text: `值守这轮出了点问题：${String(e).slice(0, 50)}` }, 8000);
+        } finally {
+          aiState.value = "idle";
+          petBusy = false;
+        }
+      }
+    } catch {
+      // get_idle_ms 失败忽略
+    }
+  }
+
+  async function initPetEngine() {
+    // 恢复持久化的持续任务（应用重启/热重载后接着跑）
+    try {
+      const raw = localStorage.getItem("island-pet-task");
+      if (raw) {
+        const t = JSON.parse(raw) as { desc: string; steps: number };
+        if (t?.desc) petTask.value = t;
+      }
+    } catch {
+      // 数据损坏忽略
+    }
+    await listen<{ action: string; desc?: string }>("pet-activity", (e) => {
+      if (e.payload.action === "start" && e.payload.desc) {
+        petTask.value = { desc: e.payload.desc, steps: 0 };
+        savePetTask(petTask.value);
+        taskFailCount = 0;
+        showAiBubble({ kind: "done", text: `好耶！开始【${e.payload.desc}】，不说停我就一直做哦~` }, 10000);
+      } else if (e.payload.action === "stop") {
+        stopPetTask();
+      }
+    });
+    await listen<{ action: string }>("pet-standby", (e) => {
+      petTrace(`模型触发 standby_reply：${e.payload.action}`);
+      if (e.payload.action === "arm") {
+        if (!petStandby.armed) void togglePetStandby();
+      } else if (petStandby.armed) {
+        void togglePetStandby();
+      }
+    });
+    // 通知驱动接管：布防期间收到聊天类应用通知 → 2 分钟无操作即接管（有操作则取消本次）
+    let toastTimer: number | undefined;
+    await listen<{ app: string }>("pet-toast", (e) => {
+      if (!petStandby.armed || petStandby.replying) return;
+      petTrace(`通知到达：${e.payload.app}`);
+      showAiBubble({ kind: "update", text: `${e.payload.app} 来新消息啦～ 2 分钟没动静我就去替你回` }, 8000);
+      window.clearTimeout(toastTimer);
+      const payload = e.payload;
+      toastTimer = window.setTimeout(() => void notifyTakeover(payload), 120000);
+    });
+  }
+
+  /** 通知触发接管：确认 2 分钟内无键鼠操作后，开始值守 */
+  async function notifyTakeover(payload: { app: string }) {
+    if (!petStandby.armed || petStandby.replying || petBusy) return;
+    const idle = await invoke<number>("get_idle_ms").catch(() => 999999);
+    if (idle < 115000) {
+      petTrace(`通知接管取消：用户有操作 idle=${Math.round(idle / 1000)}s`);
+      return;
+    }
+    petStandby.replying = true;
+    standbyRounds = 0;
+    standbySession.length = 0;
+    petTrace(`通知触发接管：${payload.app} idle=${Math.round(idle / 1000)}s`);
+    showAiBubble({ kind: "update", text: `${payload.app} 来消息了你也没动静，我去替你回了哈~` }, 12000);
+    petBusy = true;
+    aiState.value = "thinking";
+    try {
+      const reply = await invoke<{ content: string }>("ai_agent_send", {
+        messages: [
+          {
+            role: "user",
+            content:
+              `【代主人值守·通知触发】${payload.app} 刚刚有新消息弹出，主人 2 分钟没有操作。` +
+              "activate_window('QQ' 或微信) 激活主面板 → look_screen 看当前界面：若是消息列表而非聊天对话界面，先 mouse_click 点击有未读标记的会话条目打开聊天界面，再 look_screen 确认底部输入框出现；没有未读会话就汇报安静什么都不要动 → " +
+              "send_text(回复内容)：自动点击底部输入框、打字、回车，无需坐标；聊天界面没打开时严禁 send_text；报错就按提示重试；" +
+              "发送后 look_screen 核对聊天记录里出现你发的消息，没出现就再 send_text 一次（最多重试 2 次），没亲眼看到发出严禁谎报已发送。" +
+              "顺带处理其他未读。最多 6 次工具。" +
+              "最后汇报包含：回了什么话、对方说了什么、有没有未回的消息。",
+          },
+        ],
+        mode: "standby",
+      });
+      const text = reply.content.trim();
+      standbyRounds += 1;
+      standbySession.push(text.slice(0, 80));
+      petTrace(`通知接管轮完成：${text.slice(0, 60)}`);
+      if (text) showAiBubble({ kind: "done", text }, 12000);
+    } catch (e) {
+      petTrace(`通知接管轮失败：${String(e).slice(0, 80)}`);
+      showAiBubble({ kind: "error", text: `值守这轮出了点问题：${String(e).slice(0, 50)}` }, 8000);
+    } finally {
+      aiState.value = "idle";
+      petBusy = false;
+    }
+  }
+
+  if (getCurrentWebviewWindow().label === "main") {
+    void initPetEngine();
+    // 10 秒一查：值守轮/通知触发的响应更及时
+    window.setInterval(() => void petEngineTick(), 10000);
+  }
+
   // ---- 形象心情 ----
   const mascotMood = computed<MascotMood>(() => {
     if (feeding.value) return "eat";
@@ -990,6 +1332,12 @@ export const useIslandStore = defineStore("island", () => {
     dragging,
     feedFile,
     mascotMood,
+    petAutonomous,
+    togglePetAutonomous,
+    petTask,
+    petStandby,
+    stopPetTask,
+    togglePetStandby,
     growth,
     growthProgress,
     levelUpTick,

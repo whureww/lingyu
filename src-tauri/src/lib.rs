@@ -11,6 +11,8 @@ mod hotspot;
 mod lyrics;
 mod media;
 mod monitor;
+mod notify;
+mod pet;
 mod phone_sync;
 mod quick;
 mod quick_apps;
@@ -71,8 +73,6 @@ pub fn run() {
         ))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_shortcuts(["ctrl+alt+s", "ctrl+alt+i", "ctrl+alt+v"])
-                .expect("注册全局快捷键失败")
                 .with_handler(|app, shortcut, event| {
                     use tauri::Manager;
 
@@ -160,12 +160,32 @@ pub fn run() {
             ai::ai_read_file,
             agent::ai_agent_send,
             agent::ai_agent_approve,
+            pet::pet_memory_list,
+            pet::pet_memory_clear,
+            pet::pet_last_inject_at,
+            pet::pet_log_write,
+            notify::pet_notify_status,
             weather::weather_get_city,
             weather::weather_save_city,
             weather::weather_fetch
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            // 全局快捷键逐个注册：某个热键被其它软件占用时只跳过该键，
+            // 不能让整个应用起不来（之前 with_shortcuts+expect 会直接 panic）
+            {
+                use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+                for sc in ["ctrl+alt+s", "ctrl+alt+i", "ctrl+alt+v"] {
+                    match sc.parse::<Shortcut>() {
+                        Ok(s) => {
+                            if let Err(e) = handle.global_shortcut().register(s) {
+                                eprintln!("全局快捷键 {sc} 注册失败（可能被其它软件占用）: {e}");
+                            }
+                        }
+                        Err(e) => eprintln!("全局快捷键 {sc} 解析失败: {e}"),
+                    }
+                }
+            }
             window::init_main_window(&handle)?;
             tray::create_tray(&handle)?;
             clipboard::start_poller(handle.clone());
@@ -173,6 +193,7 @@ pub fn run() {
             media::start_poller(handle.clone());
             phone_sync::start_server(handle.clone());
             weather::start_location_warmup(handle.clone());
+            notify::start_notify_poller(handle.clone());
             commands::autostart_selfheal(&handle);
             Ok(())
         })

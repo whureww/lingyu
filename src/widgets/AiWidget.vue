@@ -14,11 +14,16 @@ interface Msg {
 }
 
 const STORAGE_KEY = "island-ai-history";
+const SUMMARY_KEY = "island-ai-summary";
+/** 上下文窗口：每次发送只带最近 60 条 */
+const CONTEXT_WINDOW = 60;
+/** 积到窗口 + 20 条缓冲后触发一次压缩摘要 */
+const COMPACT_THRESHOLD = CONTEXT_WINDOW + 20;
 
 const GREETING: Msg = {
   role: "assistant",
   content:
-    "你好，我是灵屿 AI 助手。配置好接口后我可以帮你查状态、读写文件、执行命令等操作电脑；高危操作会先征求你的同意。",
+    "你好呀，我是团子～(ฅ'ω'ฅ) 我可以帮你查电脑状态、读写文件、执行命令，还能自己看屏幕、动鼠标、敲键盘帮你操作电脑。重要的事我会先记住，越聊越懂你哦。高危操作会先征求你的同意！",
 };
 
 /** 上次对话保存在本地，重启应用后依旧保留，点「清空」才清除 */
@@ -47,7 +52,7 @@ const busy = ref(false);
 const stepText = ref("");
 const showConfig = ref(false);
 // 注意：字段名必须与 Rust 结构体一致（蛇形），否则保存时会被忽略
-const cfg = ref({ api_base: "", api_key: "", model: "", permission: "safe" });
+const cfg = ref({ api_base: "", api_key: "", model: "", fast_model: "", permission: "safe" });
 const listEl = ref<HTMLElement | null>(null);
 /** 正在流式生成的消息下标：生成期间思考过程块自动展开 */
 const liveIndex = ref(-1);
@@ -55,6 +60,41 @@ const liveIndex = ref(-1);
 function clearHistory() {
   messages.value = [GREETING];
   localStorage.removeItem(STORAGE_KEY);
+  localStorage.removeItem(SUMMARY_KEY);
+}
+
+/**
+ * 滑动摘要：被挤出 60 条窗口的旧对话压缩成「近况摘要」存 localStorage，
+ * 每次发送随请求带给模型——解决旧对话滚出窗口后彻底失忆的问题。
+ * 压缩成功后把已归档的旧消息从本地历史移除，避免重复摘要
+ */
+async function compactHistory() {
+  if (messages.value.length < COMPACT_THRESHOLD) return;
+  const overflow = messages.value.slice(0, messages.value.length - CONTEXT_WINDOW);
+  if (overflow.length < 10) return;
+  const old = localStorage.getItem(SUMMARY_KEY) ?? "";
+  const text = overflow
+    .map((m) => `${m.role === "user" ? "主人" : "团子"}：${m.content}`)
+    .join("\n")
+    .slice(-6000);
+  try {
+    const prompt =
+      `请把下面这段主人和桌宠团子的对话压缩成一段不超过 300 字的「近况摘要」，` +
+      `保留主人提到的事实、偏好、待办、聊过的话题和重要结论。` +
+      (old ? `这是更早的旧摘要，请合并成一份：${old}\n` : "") +
+      `\n对话：\n${text}`;
+    const summary = await invoke<string>("ai_chat", {
+      messages: [{ role: "user", content: prompt }],
+    });
+    const merged = summary.trim();
+    if (merged) {
+      localStorage.setItem(SUMMARY_KEY, merged.slice(0, 1000));
+      messages.value = [GREETING, ...messages.value.slice(messages.value.length - CONTEXT_WINDOW)];
+      saveHistory();
+    }
+  } catch {
+    // 摘要失败静默：下轮对话再试，不影响正常聊天
+  }
 }
 
 // 流式接收：Rust 每解析到一段增量就推一次事件，前端实时拼到正在生成的气泡上
@@ -122,7 +162,10 @@ async function send() {
   try {
     const reply = await invoke<{ content: string; reasoning: string }>(
       "ai_agent_send",
-      { messages: history },
+      {
+        messages: history,
+        summary: localStorage.getItem(SUMMARY_KEY) || undefined,
+      },
     );
     live.content = reply.content;
     live.reasoning = reply.reasoning || "";
@@ -142,6 +185,8 @@ async function send() {
     }
     saveHistory();
     scrollBottom();
+    // 消息积压超过窗口阈值：后台把旧对话压缩成近况摘要（不阻塞下一条消息）
+    void compactHistory();
     // 投喂/报错分析等挂起的提示词：上一次对话结束后自动补发
     const pending = island.aiPendingPrompt;
     if (pending && !busy.value) {
@@ -202,6 +247,21 @@ const TOOL_NAME: Record<string, string> = {
   run_command: "执行命令",
   write_file: "写入文件",
   delete_path: "删除文件",
+  look_screen: "看屏幕",
+  list_windows: "查看窗口",
+  activate_window: "切换窗口",
+  list_apps: "查看已装软件",
+  launch_app: "启动软件",
+  start_activity: "开始持续任务",
+  stop_activity: "停止任务",
+  standby_reply: "代主人值守",
+  mouse_move: "移动鼠标",
+  mouse_click: "点击鼠标",
+  mouse_scroll: "滚动滚轮",
+  type_text: "打字",
+  press_key: "按键",
+  open_url: "打开网页",
+  set_volume: "调音量",
 };
 
 // 报错分析 / 拖拽投喂等场景：自动发送待处理的提示词。
@@ -260,6 +320,10 @@ watch(
       <label>
         模型
         <input v-model="cfg.model" placeholder="gpt-4o-mini" />
+      </label>
+      <label>
+        快速模型（值守/自主任务用，可留空）
+        <input v-model="cfg.fast_model" placeholder="留空则使用上面的主模型" />
       </label>
       <div class="perm-row">
         <span class="perm-label">操作权限</span>

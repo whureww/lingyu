@@ -1,6 +1,6 @@
 [package]
 name = "island"
-version = "0.1.8"
+version = "0.1.9"
 description = "灵屿 LingYu - Windows 桌面顶端的常驻小岛"
 authors = ["xqsliy"]
 edition = "2024"
@@ -35,6 +35,8 @@ winreg = "0.55"
 wmi = "0.14"
 windows = { version = "0.62", features = [
     "Foundation",
+    "Foundation_Collections",
+    "ApplicationModel",
     "Devices_Bluetooth",
     "Devices_Bluetooth_GenericAttributeProfile",
     "Devices_Enumeration",
@@ -61,6 +63,8 @@ windows = { version = "0.62", features = [
     "Media_Control",
     "Media_Playback",
     "Storage_Streams",
+    "UI_Notifications",
+    "UI_Notifications_Management",
 ] }
 windows-future = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

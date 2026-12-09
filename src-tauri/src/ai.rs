@@ -7,6 +7,8 @@ pub struct AiConfig {
     pub api_base: String,
     pub api_key: String,
     pub model: String,
+    /// 快速模型：值守/自主任务/记忆提取等后台小任务用（留空则用主模型）
+    pub fast_model: String,
     /// 权限模式：safe=高危操作需用户审批（默认），max=最大权限无需审批
     pub permission: String,
 }
