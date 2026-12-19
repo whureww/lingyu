@@ -97,7 +97,9 @@ fn capture_segment(secs: u64) -> Result<Vec<u8>, String> {
             windows::core::GUID::from_values(3, 0x0000, 0x0010, [0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71]);
         let is_float = if fmt.wFormatTag == 0xFFFE {
             let ext = &*(fmt_ptr as *const WAVEFORMATEXTENSIBLE);
-            ext.SubFormat == GUID_IEEE_FLOAT
+            // WAVEFORMATEXTENSIBLE 是 packed 结构，SubFormat 需按未对齐方式拷出再比较
+            let sub = std::ptr::addr_of!(ext.SubFormat).read_unaligned();
+            sub == GUID_IEEE_FLOAT
         } else {
             fmt.wFormatTag == 3 // WAVE_FORMAT_IEEE_FLOAT
         };
