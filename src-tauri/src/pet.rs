@@ -773,6 +773,18 @@ pub fn list_windows() -> Vec<String> {
     out.into_iter().take(60).collect()
 }
 
+/// 值守前置检查：QQ/微信等聊天软件是否有窗口在运行。
+/// 没运行就没有消息可回——值守轮次直接跳过，也绝不替主人启动聊天软件
+#[tauri::command]
+pub fn chat_apps_running() -> bool {
+    const CHAT_MARKS: [&str; 9] = [
+        "QQ", "微信", "WeChat", "Weixin", "TIM", "钉钉", "DingTalk", "飞书", "Feishu",
+    ];
+    list_windows()
+        .iter()
+        .any(|t| CHAT_MARKS.iter().any(|m| t.contains(m)))
+}
+
 /// 按标题模糊匹配并激活窗口（还原最小化 + 抢前台）
 pub fn activate_window(title: &str) -> Result<String, String> {
     use windows::Win32::Foundation::LPARAM;

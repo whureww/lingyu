@@ -5,21 +5,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useIslandStore } from "../store/island";
 
-interface MemoryEntry {
-  time: string;
-  kind: string;
-  content: string;
-}
-const KIND_LABEL: Record<string, string> = {
-  fact: "事实",
-  preference: "偏好",
-  habit: "习惯",
-  event: "事件",
-};
-
 const island = useIslandStore();
 const autostart = ref(false);
 const version = ref("");
+
+// ---- 外观：动画速度档位 ----
+const ANIM_OPTS = [
+  { value: "slow", label: "慢" },
+  { value: "normal", label: "标准" },
+  { value: "fast", label: "快" },
+  { value: "off", label: "关" },
+];
 
 /** 今天是否已签到 */
 const signedToday = computed(() => {
@@ -67,50 +63,15 @@ onMounted(async () => {
   );
   autostart.value = await invoke<boolean>("autostart_status");
   version.value = await getVersion().catch(() => "0.1.0");
-  await loadMemories();
-  await loadNotifyStatus();
-  unlistenMemory = await listen<number>("pet-memory-updated", async () => {
-    await loadMemories();
-  });
 });
 
 onUnmounted(() => {
   unlistenProgress?.();
-  unlistenMemory?.();
 });
 
 async function toggleAutostart() {
   autostart.value = await invoke<boolean>("autostart_toggle");
 }
-
-// ---- 宠物模式：自主活动开关 + 记忆管理 ----
-const memories = ref<MemoryEntry[]>([]);
-const showMem = ref(false);
-const notifyStatus = ref("");
-
-async function loadNotifyStatus() {
-  try {
-    notifyStatus.value = await invoke<string>("pet_notify_status");
-  } catch {
-    notifyStatus.value = "error";
-  }
-}
-
-async function loadMemories() {
-  try {
-    memories.value = await invoke<MemoryEntry[]>("pet_memory_list");
-  } catch {
-    memories.value = [];
-  }
-}
-
-async function clearMemories() {
-  if (!confirm("确定清空团子的全部记忆吗？它需要重新认识你。")) return;
-  await invoke("pet_memory_clear").catch(() => {});
-  await loadMemories();
-}
-
-let unlistenMemory: UnlistenFn | null = null;
 </script>
 
 <template>
@@ -158,69 +119,22 @@ let unlistenMemory: UnlistenFn | null = null;
     </div>
 
     <div class="settings-section">
-      <span class="section-title">宠物模式</span>
+      <span class="section-title">外观</span>
       <div class="quick-row">
-        <span class="quick-label">自主活动</span>
-        <button
-          class="toggle-pill"
-          :class="{ on: island.petAutonomous }"
-          @click="island.togglePetAutonomous()"
-        >
-          {{ island.petAutonomous ? "开" : "关" }}
-        </button>
-      </div>
-      <div class="growth-exp-hint">
-        开启后团子每隔几分钟会自己活动一次：看看屏幕、逛逛网页、软萌陪聊（仅限安全操作，不会打字点击）
-      </div>
-      <div class="quick-row pet-status">
-        <span class="quick-label">持续任务</span>
-        <span v-if="island.petTask" class="pet-task-info">
-          {{ island.petTask.desc }} · 第 {{ island.petTask.steps }} 步
-          <button class="update-btn stop" @click="island.stopPetTask()">停止</button>
-        </span>
-        <span v-else class="pet-task-info muted">无（对团子说「一直帮我刷视频」即可启动）</span>
-      </div>
-      <div class="quick-row pet-status">
-        <span class="quick-label">代主值守</span>
-        <span class="pet-task-info">
+        <span class="quick-label">动画速度</span>
+        <div class="anim-options">
           <button
+            v-for="opt in ANIM_OPTS"
+            :key="opt.value"
             class="toggle-pill"
-            :class="{ on: island.petStandby.armed }"
-            @click="island.togglePetStandby()"
+            :class="{ on: island.animSpeed === opt.value }"
+            @click="island.setAnimSpeed(opt.value)"
           >
-            {{ island.petStandby.armed ? "已布防" : "布防" }}
+            {{ opt.label }}
           </button>
-          {{ island.petStandby.replying ? "值守中：正在替你盯消息" : island.petStandby.armed ? "3 分钟无操作接管" : "" }}
-        </span>
-      </div>
-      <div class="growth-exp-hint">布防后你说去忙，团子 3 分钟没等到回复就会替你盯微信/QQ 并礼貌应酬；你一回来自动停</div>
-      <div class="quick-row pet-status">
-        <span class="quick-label">消息通知</span>
-        <span class="pet-task-info" :class="{ muted: notifyStatus !== 'allowed' }">
-          <template v-if="notifyStatus === 'allowed'">已授权：来消息 2 分钟无操作即接管</template>
-          <template v-else-if="notifyStatus === 'denied'">
-            未授权：去 Windows 设置 → 系统 → 通知，允许应用访问通知
-          </template>
-          <template v-else>{{ notifyStatus === "unspecified" ? "未授权（点击右侧检测重新获取）" : "通知监听不可用" }}</template>
-          <button class="update-btn" @click="loadNotifyStatus">检测</button>
-        </span>
-      </div>
-      <div class="growth-exp-hint">布防期间收到 QQ/微信 通知：2 分钟无操作 → 团子接管代回复；期间有任何操作则取消本次</div>
-      <div class="growth-head memory-head" @click="showMem = !showMem">
-        <span class="growth-title">团子的记忆（{{ memories.length }}）</span>
-        <span class="growth-exp">{{ showMem ? "收起" : "展开" }}</span>
-      </div>
-      <template v-if="showMem">
-        <div v-if="memories.length" class="memory-list">
-          <div v-for="m in [...memories].reverse().slice(0, 12)" :key="m.time + m.content" class="memory-item">
-            <span class="memory-kind">{{ KIND_LABEL[m.kind] ?? m.kind }}</span>
-            <span class="memory-content">{{ m.content }}</span>
-            <span class="memory-time">{{ m.time.slice(5, 10) }}</span>
-          </div>
         </div>
-        <div v-else class="growth-exp-hint">还没有记忆——多跟团子聊聊，它会记住你的偏好和习惯</div>
-        <button v-if="memories.length" class="update-btn memory-clear" @click="clearMemories">清空记忆</button>
-      </template>
+      </div>
+      <div class="growth-exp-hint">岛放大 / 收起时的过渡动画快慢，默认标准档</div>
     </div>
 
     <div class="settings-section">

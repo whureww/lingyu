@@ -20,6 +20,8 @@ export interface MediaInfo {
   playing: boolean;
   positionMs: number;
   durationMs: number;
+  /** SMTC 上报为视频：不匹配歌词、不显示歌词行 */
+  isVideo: boolean;
   hasArt: boolean;
   /** 封面 PNG base64，仅在封面更新事件中携带 */
   artBase64: string;
@@ -244,11 +246,12 @@ export const useIslandStore = defineStore("island", () => {
     },
   );
 
-  // 曲目变化：拉歌词 + 时长 + 专辑图兜底，重置估算计时
+  // 曲目变化：拉歌词 + 时长 + 专辑图兜底，重置估算计时。
+  // SMTC 上报为视频（isVideo）时不拉歌词——看视频被当音乐配歌词
   let lyricFetchSeq = 0;
   watch(
-    () => [media.value?.title, media.value?.artist] as const,
-    async ([title, artist]) => {
+    () => [media.value?.title, media.value?.artist, media.value?.isVideo] as const,
+    async ([title, artist, isVideo]) => {
       const seq = ++lyricFetchSeq;
       lyrics.value = [];
       lyricIndex.value = -1;
@@ -257,7 +260,7 @@ export const useIslandStore = defineStore("island", () => {
       lyricError.value = "";
       estBase.value = 0;
       estStartedAt.value = media.value?.playing ? Date.now() : 0;
-      if (!title) {
+      if (!title || isVideo) {
         lyricDuration.value = 0;
         return;
       }
@@ -950,6 +953,14 @@ export const useIslandStore = defineStore("island", () => {
 
   // ---- 持续任务引擎：模型 start_activity 后每 30 秒自动推进，岛收起也照跑 ----
   const petTask = ref<{ desc: string; steps: number } | null>(null);
+
+  // ---- 岛体动画速度：slow/normal/fast/off（设置里可调，localStorage 持久化）----
+  const animSpeed = ref(localStorage.getItem("island-anim") || "normal");
+  function setAnimSpeed(v: string) {
+    animSpeed.value = v;
+    localStorage.setItem("island-anim", v);
+  }
+
   // ---- 代主人值守：布防后 3 分钟无操作解锁代回复，检测到主人回来立即停 ----
   // 布防状态持久化：应用重启/页面热重载后不丢
   const petStandby = reactive({
@@ -1031,12 +1042,25 @@ export const useIslandStore = defineStore("island", () => {
 
   /** 值守一轮：查微信/QQ 未读并代回复（standby 模式解锁输入工具） */
   async function petStandbyRound() {
+    // 前置检查：聊天软件没运行就没有消息可回，直接跳过本轮，
+    // 也绝不替主人启动 QQ/微信（值守模式 Rust 侧禁 launch_app）
+    let chatRunning = true;
+    try {
+      chatRunning = await invoke<boolean>("chat_apps_running");
+    } catch {
+      chatRunning = true; // 命令异常时不拦，交给模型按 list_windows 判断
+    }
+    if (!chatRunning) {
+      petTrace("值守跳过：QQ/微信未运行");
+      return "聊天软件都没在运行，没有消息要回，安静待机中～";
+    }
     const reply = await invoke<{ content: string }>("ai_agent_send", {
       messages: [
         {
           role: "user",
           content:
             "【代主人值守】检查微信/QQ 有没有新消息。上一轮已经激活过 QQ 时直接 activate_window('QQ')，不必再 list_windows。" +
+            "若聊天软件没在运行就如实汇报安静，严禁启动它们。" +
             "look_screen 看当前界面：若是消息列表（主面板）而非聊天对话界面，先 mouse_click 点击有未读标记的会话条目打开聊天界面，再 look_screen 确认底部输入框出现；列表里没有未读会话就直接汇报安静，什么都不要动。" +
             "只要发现新消息，一律逐条回复：用团子的口吻写一句简短、自然、有变化的应酬话（措辞别重复，可带表情符号），" +
             "对方追问身份也照样应酬（如「我是他家的小团子呀，他忙完就来」），不要因为内容而沉默。" +
@@ -1189,12 +1213,24 @@ export const useIslandStore = defineStore("island", () => {
     petBusy = true;
     aiState.value = "thinking";
     try {
+      // 前置检查：通知触发 2 分钟后聊天软件可能已被关掉，没运行就跳过
+      let chatRunning = true;
+      try {
+        chatRunning = await invoke<boolean>("chat_apps_running");
+      } catch {
+        chatRunning = true;
+      }
+      if (!chatRunning) {
+        petTrace("通知接管跳过：QQ/微信未运行");
+        return;
+      }
       const reply = await invoke<{ content: string }>("ai_agent_send", {
         messages: [
           {
             role: "user",
             content:
               `【代主人值守·通知触发】${payload.app} 刚刚有新消息弹出，主人 2 分钟没有操作。` +
+              "若聊天软件没在运行就如实汇报安静，严禁启动它们。" +
               "activate_window('QQ' 或微信) 激活主面板 → look_screen 看当前界面：若是消息列表而非聊天对话界面，先 mouse_click 点击有未读标记的会话条目打开聊天界面，再 look_screen 确认底部输入框出现；没有未读会话就汇报安静什么都不要动 → " +
               "send_text(回复内容)：自动点击底部输入框、打字、回车，无需坐标；聊天界面没打开时严禁 send_text；报错就按提示重试；" +
               "发送后 look_screen 核对聊天记录里出现你发的消息，没出现就再 send_text 一次（最多重试 2 次），没亲眼看到发出严禁谎报已发送。" +
@@ -1335,6 +1371,8 @@ export const useIslandStore = defineStore("island", () => {
     petAutonomous,
     togglePetAutonomous,
     petTask,
+    animSpeed,
+    setAnimSpeed,
     petStandby,
     stopPetTask,
     togglePetStandby,

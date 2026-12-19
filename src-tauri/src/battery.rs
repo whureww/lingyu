@@ -52,12 +52,15 @@ pub fn battery_status_blocking() -> Vec<BatteryInfo> {
     }
 
     // ---- 蓝牙设备电池（GATT 电池服务实时读，鼠标/键盘/耳机等）----
-    out.extend(query_bt_batteries_runtime());
+    let gatt = query_bt_batteries_runtime();
+    let gatt_names: Vec<String> = gatt.iter().map(|b| b.name.clone()).collect();
+    out.extend(gatt);
 
     // ---- 经典蓝牙设备电量（AVRCP/HFP，如耳机/音箱）----
     // Windows 把电量存在 BTHENUM 服务节点的设备属性上，与系统蓝牙设置显示同源。
     // 第二个返回值是本轮确认离线的设备名：先从缓存清除，避免断开后残留旧电量
     let (classic, offline) = query_classic_bt_batteries();
+    let classic_names: Vec<String> = classic.iter().map(|b| b.name.clone()).collect();
     if !offline.is_empty() {
         BT_CACHE.lock()
             .unwrap()
@@ -67,6 +70,7 @@ pub fn battery_status_blocking() -> Vec<BatteryInfo> {
 
     // ---- WMI Win32_Battery 兜底（BLUETOOTHDEVICE_/HID 电池变体出现在这里）----
     let wmi = query_bluetooth_batteries_wmi(internal_pct);
+    let wmi_names: Vec<String> = wmi.iter().map(|b| b.name.clone()).collect();
     for w in wmi {
         // 同名设备 GATT/BTHENUM 已读到则跳过，避免重复条目；离线设备也不兜底
         if out.iter().any(|b| b.name == w.name) || offline.iter().any(|n| *n == w.name) {
@@ -80,12 +84,42 @@ pub fn battery_status_blocking() -> Vec<BatteryInfo> {
     // ---- 2.4G 无线外设（罗技 HID++ / SONiX 键盘接收器私有协议）----
     // 不进缓存直连上报：设备关机后立即消失，避免残留
     let hid_vendor = query_hid_vendor_batteries();
+    let hid_names: Vec<String> = hid_vendor.iter().map(|b| b.name.clone()).collect();
     for v in hid_vendor {
         if !merged.iter().any(|b| b.name == v.name) {
             merged.push(v);
         }
     }
+
+    // 稳定排序：内置电池在前，其余按名字排序——顺序固定，岛体图标位置不跳动
+    merged.sort_by(|a, b| {
+        b.is_internal.cmp(&a.is_internal).then_with(|| a.name.cmp(&b.name))
+    });
+    let final_names: Vec<String> = merged.iter().map(|b| b.name.clone()).collect();
+    battery_debug_log(&format!(
+        "GATT={:?} 经典={:?} 离线={:?} WMI={:?} HID={:?} → 结果={:?}",
+        gatt_names, classic_names, offline, wmi_names, hid_names, final_names
+    ));
     merged
+}
+
+/// 电量诊断日志：%APPDATA%\com.sliy.island\battery_debug.log（>100KB 删重写）
+fn battery_debug_log(line: &str) {
+    use std::io::Write as _;
+    if let Some(dir) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) {
+        let dir = dir.join("com.sliy.island");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("battery_debug.log");
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.len() > 100_000 {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(f, "[{}] {}", ts, line);
+        }
+    }
 }
 
 /// 经典蓝牙（BTHENUM）电量：Windows 把 AVRCP/HFP 读到的电量写在每个服务节点的

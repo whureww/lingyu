@@ -30,9 +30,17 @@ body,
   overflow: hidden;
   box-sizing: border-box;
   transition:
-    width 0.35s cubic-bezier(0.32, 0.72, 0.35, 1),
-    height 0.35s cubic-bezier(0.32, 0.72, 0.35, 1),
-    border-radius 0.35s cubic-bezier(0.32, 0.72, 0.35, 1);
+    width 0.5s cubic-bezier(0.16, 1, 0.3, 1),
+    height 0.5s cubic-bezier(0.16, 1, 0.3, 1),
+    border-radius 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* 收起态自适应内容宽度：电量 chips 多时胶囊自动加长（窗口 640px，岛体居中） */
+.island.compact {
+  width: auto;
+  min-width: 380px;
+  max-width: 640px;
+  padding: 0 8px;
 }
 
 .island.expanded {
@@ -836,18 +844,62 @@ body,
 
 .compact-battery {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 1px;
   flex-shrink: 0;
-  padding: 0 9px;
-  height: 26px;
-  border-radius: 13px;
-  background: rgba(255, 255, 255, 0.08);
+  padding: 0 5px;
+}
+.battery-ring-wrap {
+  position: relative;
+  width: 24px;
+  height: 24px;
+}
+.battery-ring {
+  display: block;
+  transform: rotate(-90deg);
+}
+.battery-ring .ring-bg {
+  fill: rgba(255, 255, 255, 0.07);
+  stroke: rgba(255, 255, 255, 0.18);
+  stroke-width: 2.8;
+}
+.battery-ring .ring-val {
+  fill: none;
+  stroke: #9fe8c7;
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.8s ease;
+}
+.battery-ring .ring-val.low {
+  stroke: #f2a35c;
+}
+.battery-ring-icon {
+  position: absolute;
+  inset: 0;
+  margin: auto;
   color: #d9d9ea;
-  font-size: 11.5px;
+}
+.battery-pct {
+  font-size: 9px;
+  line-height: 1;
   font-weight: 600;
+  color: #b8b8c9;
 }
 .compact-battery .svg-icon { color: #9fe8c7; }
+
+/* 动画速度档位（设置里可调）：默认标准档用 easeOutExpo，无回弹不吃尾 */
+.island.anim-slow {
+  transition-duration: 0.75s, 0.75s, 0.75s;
+}
+.island.anim-fast {
+  transition-duration: 0.22s, 0.22s, 0.22s;
+  transition-timing-function: cubic-bezier(0.3, 0.9, 0.35, 1), cubic-bezier(0.3, 0.9, 0.35, 1),
+    cubic-bezier(0.3, 0.9, 0.35, 1);
+}
+.island.anim-off {
+  transition: none;
+}
 
 /* ---------- 展开态 ---------- */
 .expanded-header {
@@ -1466,6 +1518,99 @@ body,
 
 .ai-config input:focus {
   border-color: rgba(92, 245, 168, 0.6);
+}
+
+/* ---- 团子功能（AI 设置面板里）：自主活动 / 值守 / 通知 / 记忆 ---- */
+.pet-block {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pet-block-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #e8e8ee;
+}
+.pet-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 26px;
+}
+.pet-row.pet-memory-head {
+  cursor: pointer;
+}
+.pet-label {
+  flex-shrink: 0;
+  width: 64px;
+  font-size: 12px;
+  color: rgba(232, 232, 238, 0.6);
+}
+.pet-value {
+  font-size: 12px;
+  color: rgba(232, 232, 238, 0.85);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pet-value.muted {
+  color: rgba(232, 232, 238, 0.45);
+}
+.pet-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgba(232, 232, 238, 0.42);
+}
+.pet-mini-btn {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  padding: 2px 10px;
+  font-size: 11px;
+  color: #e8e8ee;
+  background: rgba(255, 255, 255, 0.08);
+  cursor: pointer;
+}
+.pet-mini-btn.stop {
+  color: #ffb3ab;
+  border-color: rgba(255, 120, 100, 0.4);
+}
+.pet-mini-btn.memory-clear {
+  align-self: flex-start;
+}
+.pet-memory-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 180px;
+  overflow: auto;
+}
+.pet-memory-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.pet-memory-kind {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: rgba(92, 245, 168, 0.14);
+  color: #9fe8c7;
+  font-size: 10px;
+}
+.pet-memory-content {
+  flex: 1;
+  color: rgba(232, 232, 238, 0.85);
+  word-break: break-all;
+}
+.pet-memory-time {
+  flex-shrink: 0;
+  color: rgba(232, 232, 238, 0.35);
+  font-size: 10px;
 }
 
 .ai-messages {
@@ -2183,8 +2328,14 @@ body,
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
   font-size: 13px;
   color: rgba(232, 232, 238, 0.85);
+}
+
+.anim-options {
+  display: flex;
+  gap: 6px;
 }
 
 .clip-kind {

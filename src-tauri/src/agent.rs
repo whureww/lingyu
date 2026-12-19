@@ -341,6 +341,7 @@ fn system_prompt(app: &AppHandle, mode: &str, query: &str) -> String {
 look_screen 核对：聊天记录里出现你刚发的那条消息才算成功；没出现就再 send_text 一次（最多重试 2 次）；\n\
 铁律：没在 look_screen 里亲眼看到自己发的消息出现在聊天记录，严禁声称「已发送/已回复」——确认失败就如实汇报发送失败并重试，不许谎报；\
 聊天界面没打开（看不到输入框）时严禁 send_text；\
+QQ/微信等聊天软件没在运行（list_windows 里没有）时，如实汇报安静，严禁用 launch_app 启动它们（值守模式下会被直接拒绝）；\
 只发应酬话，绝不替主人做承诺、谈正事、转账、发文件；没有新消息就什么都不要动，不要重复打扰对方；\n\
 最多 6 次工具。最后汇报必须包含：这轮替主人回了什么话、对方说了什么、有没有还没回的新消息；没消息就只说安静。",
         );
@@ -430,6 +431,15 @@ const STANDBY_INPUT_TOOLS: [&str; 4] = ["mouse_move", "mouse_click", "type_text"
 
 /// 执行单个工具调用。mode：chat=全部可用（高危审批）；auto=自主白名单；standby=白名单+代回复输入
 fn execute_tool(app: &AppHandle, name: &str, args: &Value, max_mode: bool, mode: &str) -> ToolOutcome {
+    // 值守模式禁止启动应用：聊天软件没开就没有消息要回，
+    // 模型偷偷 launch_app 拉 QQ 反而打扰主人（实测出现过）
+    if mode == "standby" && name == "launch_app" {
+        crate::pet::debug_log(app, "值守模式禁止 launch_app");
+        return ToolOutcome {
+            text: json!({ "error": "值守模式不能启动任何应用。聊天软件没在运行就没有消息要回，如实汇报安静即可" }).to_string(),
+            image: None,
+        };
+    }
     if mode != "chat" {
         let allowed = AUTO_SAFE_TOOLS.contains(&name)
             || (mode == "standby" && STANDBY_INPUT_TOOLS.contains(&name));

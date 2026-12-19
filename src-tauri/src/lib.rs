@@ -65,6 +65,15 @@ fn install_panic_logger() {
 pub fn run() {
     install_panic_logger();
     tauri::Builder::default()
+        // 程序禁止多开：必须第一个注册。第二个实例启动时，已有实例在这里收到回调
+        // （把岛唤回前台），新实例随即自动退出
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            use tauri::Manager;
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
@@ -164,6 +173,7 @@ pub fn run() {
             pet::pet_memory_clear,
             pet::pet_last_inject_at,
             pet::pet_log_write,
+            pet::chat_apps_running,
             notify::pet_notify_status,
             weather::weather_get_city,
             weather::weather_save_city,

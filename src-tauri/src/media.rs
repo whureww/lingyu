@@ -24,9 +24,30 @@ pub struct MediaInfo {
     pub playing: bool,
     pub position_ms: u64,
     pub duration_ms: u64,
+    /// SMTC 上报的播放类型是 Video：前端不再匹配歌词（看视频被当音乐配歌词）
+    pub is_video: bool,
     pub has_art: bool,
     /// 封面 PNG 的 base64，仅在封面更新后的那次事件中携带
     pub art_base64: String,
+}
+
+/// 媒体诊断日志：%APPDATA%\com.sliy.island\media_debug.log（>200KB 删重写）
+fn debug_media_log(line: &str) {
+    use std::io::Write as _;
+    if let Some(dir) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) {
+        let dir = dir.join("com.sliy.island");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("media_debug.log");
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.len() > 200_000 {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(f, "[{}] {}", ts, line);
+        }
+    }
 }
 
 /// 副媒体应用图标缓存（应用名 → 图标 base64）
@@ -272,6 +293,7 @@ fn empty_info() -> MediaInfo { /* unchanged */
         playing: false,
         position_ms: 0,
         duration_ms: 0,
+        is_video: false,
         has_art: false,
         art_base64: String::new(),
     }
@@ -774,6 +796,13 @@ pub fn start_poller(app: AppHandle) {
             }
             EMPTY_STREAK.store(0, Ordering::Relaxed);
             let artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
+            // SMTC 播放类型：Video=视频（抑制歌词匹配），Music/未上报=按音乐处理
+            let is_video = props
+                .PlaybackType()
+                .ok()
+                .and_then(|r| r.Value().ok())
+                .map(|t| t == windows::Media::MediaPlaybackType::Video)
+                .unwrap_or(false);
             let app_id = session
                 .SourceAppUserModelId()
                 .map(|s| s.to_string())
@@ -826,6 +855,10 @@ pub fn start_poller(app: AppHandle) {
             // 封面只在曲目变化时抓取一次
             let key = format!("{app_id}|{title}|{artist}");
             if title != *LAST_TRACK_KEY.lock().unwrap() && !title.is_empty() {
+                // 诊断：记录 SMTC 上报的播放类型，验证视频/音乐识别
+                debug_media_log(&format!(
+                    "track: title={title:?} artist={artist:?} app={app_name:?} video={is_video}"
+                ));
                 if let Some(b64) = update_art(&props, &key) {
                     HAS_ART.store(true, Ordering::Relaxed);
                     *LAST_ART_B64.lock().unwrap() = b64;
@@ -838,7 +871,7 @@ pub fn start_poller(app: AppHandle) {
             // 变化检测：内容没变就不重复 emit（消除界面闪动）
             let art_ver = ART_VER.load(Ordering::Relaxed);
             let emit_key = format!(
-                "{title}|{artist}|{app_name}|{playing}|{}|{}|{art_ver}",
+                "{title}|{artist}|{app_name}|{playing}|{is_video}|{}|{}|{art_ver}",
                 position_ms / 1000,
                 duration_ms / 1000
             );
@@ -856,6 +889,7 @@ pub fn start_poller(app: AppHandle) {
                 playing,
                 position_ms,
                 duration_ms,
+                is_video,
                 has_art,
                 art_base64: if carry_art {
                     LAST_ART_B64.lock().unwrap().clone()

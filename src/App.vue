@@ -96,25 +96,26 @@ const compactWeatherText = computed(() => {
   return `${Math.round(w.temp)}° ${w.city}`;
 });
 
-// ---- 电量显示（空载时在天气两侧；多个蓝牙设备轮播）----
-const batteryTick = ref(0);
-window.setInterval(() => {
-  batteryTick.value += 1;
-}, 4000);
+// ---- 电量显示（空载时并排在天气左侧；后端已稳定排序，位置固定不轮播）----
+// 圆环电量：图标居圆内，圆环进度=电量，具体读数在圆下方
+const RING_CIRC = 2 * Math.PI * 12.5;
 const laptopBattery = computed(() => island.batteries.find((b) => b.isInternal) ?? null);
 const btBatteries = computed(() => island.batteries.filter((b) => !b.isInternal));
-// 左槽：笔记本电量优先；没有笔记本（台式机）则轮播蓝牙设备
-const leftBattery = computed(() => {
-  if (laptopBattery.value) return laptopBattery.value;
-  const bt = btBatteries.value;
-  return bt.length ? bt[batteryTick.value % bt.length] : null;
-});
-// 右槽：蓝牙设备轮播（与左槽错开相位）
-const rightBattery = computed(() => {
-  const bt = btBatteries.value;
-  if (!bt.length) return null;
-  const off = laptopBattery.value ? 0 : 1;
-  return bt[(batteryTick.value + off) % bt.length];
+/** 收起态电量 chips：笔记本优先 + 最多 4 个蓝牙设备，位置固定 */
+const batteryChips = computed(() => {
+  const list: { name: string; percentage: number; icon: string }[] = [];
+  const lb = laptopBattery.value;
+  if (lb) {
+    list.push({
+      name: lb.name,
+      percentage: lb.percentage,
+      icon: lb.charging ? "battery-charging" : "battery",
+    });
+  }
+  for (const b of btBatteries.value.slice(0, 4)) {
+    list.push({ name: b.name, percentage: b.percentage, icon: deviceIcon(b) });
+  }
+  return list;
 });
 /** 按设备名推断图标 */
 function deviceIcon(b: { name: string }): string {
@@ -428,7 +429,7 @@ onUnmounted(() => {
       </button>
       <button class="ctx-item danger" @click="ctxQuit">退出程序</button>
     </div>
-    <div class="island" :class="island.mode">
+    <div class="island" :class="[island.mode, `anim-${island.animSpeed}`]">
     <div class="island-inner" @mousedown="onMouseDown" @click="onInnerClick">
       <template v-if="island.mode === 'compact'">
         <MascotBadge />
@@ -468,22 +469,40 @@ onUnmounted(() => {
               <MarqueeText :text="compactMediaText" />
             </span>
           </template>
-          <!-- 空载：电量显示在天气两侧（无天气则并排居中），多设备轮播 -->
-          <template v-else-if="leftBattery || rightBattery || compactWeatherText">
-            <span v-if="leftBattery" class="compact-battery" :title="leftBattery.name">
-              <SvgIcon
-                :icon="leftBattery.isInternal && leftBattery.charging ? 'battery-charging' : leftBattery.isInternal ? 'battery' : deviceIcon(leftBattery)"
-                :size="14"
-              />
-              {{ leftBattery.percentage }}%
+          <!-- 空载：圆环电量 chips（图标居内、圆环=电量、读数在圆下）+ 天气 -->
+          <template v-else-if="batteryChips.length || compactWeatherText">
+            <span
+              v-for="b in batteryChips"
+              :key="b.name"
+              class="compact-battery"
+              :title="b.name"
+            >
+              <span class="battery-ring-wrap">
+                <svg
+                  class="battery-ring"
+                  viewBox="0 0 30 30"
+                  width="24"
+                  height="24"
+                  aria-hidden="true"
+                >
+                  <circle class="ring-bg" cx="15" cy="15" r="12.5" />
+                  <circle
+                    class="ring-val"
+                    :class="{ low: b.percentage <= 20 }"
+                    cx="15"
+                    cy="15"
+                    r="12.5"
+                    :stroke-dasharray="RING_CIRC"
+                    :stroke-dashoffset="RING_CIRC * (1 - b.percentage / 100)"
+                  />
+                </svg>
+                <SvgIcon :icon="b.icon" :size="11" class="battery-ring-icon" />
+              </span>
+              <span class="battery-pct">{{ b.percentage }}</span>
             </span>
             <span v-if="compactWeatherText" class="compact-weather">
               <SvgIcon :icon="weatherIcon" :size="16" />
               {{ compactWeatherText }}
-            </span>
-            <span v-if="rightBattery" class="compact-battery" :title="rightBattery.name">
-              <SvgIcon :icon="deviceIcon(rightBattery)" :size="14" />
-              {{ rightBattery.percentage }}%
             </span>
           </template>
           <template v-else>
