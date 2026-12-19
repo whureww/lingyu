@@ -7,16 +7,23 @@ pub mod battery;
 mod capture;
 mod clipboard;
 mod commands;
+mod fullscreen;
 mod hotspot;
 mod lyrics;
 mod media;
+mod meeting;
 mod monitor;
 mod notify;
 mod pet;
 mod phone_sync;
 mod quick;
 mod quick_apps;
+mod reminder;
+mod rules;
+mod session;
+mod skills;
 mod tray;
+mod watcher;
 mod weather;
 mod window;
 
@@ -105,6 +112,12 @@ pub fn run() {
                         }
                         // 显示 / 隐藏岛
                         "ctrl+alt+i" => tray::toggle_window(app),
+                        // 划词唤起：模拟 Ctrl+C 抓取选中文本，发给前端让团子解读
+                        "ctrl+alt+q" => {
+                            if let Some(text) = crate::clipboard::copy_selection_text() {
+                                let _ = app.emit("clip-ask", text);
+                            }
+                        }
                         _ => {}
                     }
                 })
@@ -123,6 +136,7 @@ pub fn run() {
             clipboard::copy_clipboard_text,
             monitor::get_monitor_stats,
             monitor::get_idle_ms,
+            fullscreen::usage_today,
             quick::get_volume,
             quick::set_volume,
             quick::toggle_mute,
@@ -141,6 +155,7 @@ pub fn run() {
             adb::phone_wireless_connect,
             adb::phone_list_dir,
             adb::phone_pull_file,
+            adb::phone_push_file,
             adb::phone_delete_remote,
             adb::open_url,
             adb::phone_install_tools,
@@ -174,6 +189,16 @@ pub fn run() {
             pet::pet_last_inject_at,
             pet::pet_log_write,
             pet::chat_apps_running,
+            reminder::reminder_list,
+            reminder::reminder_remove,
+            rules::rule_list,
+            rules::rule_remove,
+            meeting::meeting_status,
+            meeting::meeting_set_enabled,
+            skills::skill_list,
+            skills::skill_remove,
+            watcher::watcher_list,
+            watcher::watcher_remove,
             notify::pet_notify_status,
             weather::weather_get_city,
             weather::weather_save_city,
@@ -185,7 +210,7 @@ pub fn run() {
             // 不能让整个应用起不来（之前 with_shortcuts+expect 会直接 panic）
             {
                 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
-                for sc in ["ctrl+alt+s", "ctrl+alt+i", "ctrl+alt+v"] {
+                for sc in ["ctrl+alt+s", "ctrl+alt+i", "ctrl+alt+v", "ctrl+alt+q"] {
                     match sc.parse::<Shortcut>() {
                         Ok(s) => {
                             if let Err(e) = handle.global_shortcut().register(s) {
@@ -201,6 +226,11 @@ pub fn run() {
             clipboard::start_poller(handle.clone());
             hotspot::start_hotspot(handle.clone());
             media::start_poller(handle.clone());
+            fullscreen::start_fullscreen_poller(handle.clone());
+            meeting::start_meeting_poller(handle.clone());
+            session::start_session_watcher(handle.clone());
+            reminder::start_reminder_poller(handle.clone());
+            watcher::start_watcher_poller(handle.clone());
             phone_sync::start_server(handle.clone());
             weather::start_location_warmup(handle.clone());
             notify::start_notify_poller(handle.clone());

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useIslandStore } from "../store/island";
@@ -44,6 +44,53 @@ async function clearMemories() {
   if (!confirm("确定清空团子的全部记忆吗？它需要重新认识你。")) return;
   await invoke("pet_memory_clear").catch(() => {});
   await loadMemories();
+}
+
+// ---- 技能 / 提醒 / 网页盯梢 / 自动化规则 / 值守记录 ----
+const standbyLog = computed(() => island.standbyLog);
+const showStandbyLog = ref(false);
+const showSkills = ref(false);
+const showReminders = ref(false);
+const showWatchers = ref(false);
+const showRules = ref(false);
+const skills = ref<Array<{ id: string; name: string; created: string }>>([]);
+const reminders = ref<Array<{ id: string; text: string; daily: boolean; hour: number; minute: number }>>([]);
+const watchers = ref<Array<{ id: string; url: string; note: string }>>([]);
+const autoRules = computed(() => island.autoRules);
+
+async function loadSkills() {
+  skills.value = await invoke<Array<{ id: string; name: string; created: string }>>("skill_list").catch(() => []);
+  if (skills.value.length) island.unlockAchievement("first_skill");
+}
+async function loadReminders() {
+  reminders.value = await invoke<
+    Array<{ id: string; text: string; daily: boolean; hour: number; minute: number }>
+  >("reminder_list").catch(() => []);
+}
+async function loadWatchers() {
+  watchers.value = await invoke<Array<{ id: string; url: string; note: string }>>("watcher_list").catch(() => []);
+}
+/** 一键执行技能：切回对话，把「用技能 XX」交给团子（它会先 run_skill 取回指令再执行） */
+async function runSkill(name: string) {
+  if (busy.value) return;
+  showConfig.value = false;
+  input.value = `用技能「${name}」`;
+  await send();
+}
+async function removeSkill(id: string) {
+  await invoke("skill_remove", { id }).catch(() => {});
+  await loadSkills();
+}
+async function removeReminder(id: string) {
+  await invoke("reminder_remove", { id }).catch(() => {});
+  await loadReminders();
+}
+async function removeWatcher(id: string) {
+  await invoke("watcher_remove", { id }).catch(() => {});
+  await loadWatchers();
+}
+async function removeRule(id: string) {
+  await island.removeRule(id);
 }
 
 interface Msg {
@@ -159,6 +206,9 @@ onMounted(async () => {
   unlistenMemory = await listen<number>("pet-memory-updated", async () => {
     await loadMemories();
   });
+  await loadSkills();
+  await loadReminders();
+  await loadWatchers();
   // 执行进度提示：工具开始执行时显示
   unlistenStep = await listen<{ tool: string }>("agent-step", (e) => {
     stepText.value = `正在执行：${e.payload.tool}`;
@@ -180,6 +230,7 @@ onUnmounted(() => {
   unlistenStream?.();
   unlistenMemory?.();
 });
+
 
 function scrollBottom() {
   nextTick(() => {
@@ -215,6 +266,7 @@ async function send() {
     );
     live.content = reply.content;
     live.reasoning = reply.reasoning || "";
+    island.bumpChat();
   } catch (e) {
     if (!live.content) {
       live.content = String(e);
@@ -467,6 +519,112 @@ watch(
             清空记忆
           </button>
         </template>
+
+        <!-- 值守记录：团子代主值守时每轮的汇报存档 -->
+        <div class="pet-row pet-memory-head" @click="showStandbyLog = !showStandbyLog">
+          <span class="pet-label">值守记录</span>
+          <span class="pet-value muted">{{ showStandbyLog ? "收起" : `展开（${standbyLog.length}）` }}</span>
+        </div>
+        <template v-if="showStandbyLog">
+          <div v-if="standbyLog.length" class="pet-memory-list">
+            <div v-for="(l, i) in [...standbyLog].reverse()" :key="i" class="pet-memory-item">
+              <span class="pet-memory-time">{{ l.time }}</span>
+              <span class="pet-memory-content">{{ l.text }}</span>
+            </div>
+          </div>
+          <p v-else class="pet-hint">还没有值守记录——布防后团子替你盯消息时，每轮汇报都会存档在这里</p>
+        </template>
+
+        <!-- 技能：主人教过的操作流程，一键重放 -->
+        <div class="pet-row pet-memory-head" @click="showSkills = !showSkills">
+          <span class="pet-label">团子技能</span>
+          <span class="pet-value muted">{{ showSkills ? "收起" : `展开（${skills.length}）` }}</span>
+        </div>
+        <template v-if="showSkills">
+          <div v-if="skills.length" class="pet-memory-list">
+            <div v-for="s in skills" :key="s.id" class="pet-memory-item">
+              <span class="pet-memory-kind">技能</span>
+              <span class="pet-memory-content">{{ s.name }}</span>
+              <button class="pet-mini-btn" @click="runSkill(s.name)">执行</button>
+              <button class="pet-mini-btn stop" @click="removeSkill(s.id)">删</button>
+            </div>
+          </div>
+          <p v-else class="pet-hint">
+            还没有技能——对团子说「把刚才的操作记住当技能，叫 XX」就能创建，之后点「执行」一句话重放
+          </p>
+        </template>
+
+        <!-- 提醒：自然语言设置的定时提醒 -->
+        <div class="pet-row pet-memory-head" @click="showReminders = !showReminders">
+          <span class="pet-label">提醒</span>
+          <span class="pet-value muted">{{ showReminders ? "收起" : `展开（${reminders.length}）` }}</span>
+        </div>
+        <template v-if="showReminders">
+          <div v-if="reminders.length" class="pet-memory-list">
+            <div v-for="r in reminders" :key="r.id" class="pet-memory-item">
+              <span class="pet-memory-kind">{{ r.daily ? "每天" : "一次" }}</span>
+              <span class="pet-memory-content">
+                {{ String(r.hour).padStart(2, "0") }}:{{ String(r.minute).padStart(2, "0") }} {{ r.text }}
+              </span>
+              <button class="pet-mini-btn stop" @click="removeReminder(r.id)">删</button>
+            </div>
+          </div>
+          <p v-else class="pet-hint">还没有提醒——对团子说「三点提醒我开会」就能设置</p>
+        </template>
+
+        <!-- 网页盯梢 -->
+        <div class="pet-row pet-memory-head" @click="showWatchers = !showWatchers">
+          <span class="pet-label">网页盯梢</span>
+          <span class="pet-value muted">{{ showWatchers ? "收起" : `展开（${watchers.length}）` }}</span>
+        </div>
+        <template v-if="showWatchers">
+          <div v-if="watchers.length" class="pet-memory-list">
+            <div v-for="w in watchers" :key="w.id" class="pet-memory-item">
+              <span class="pet-memory-kind">盯</span>
+              <span class="pet-memory-content">{{ w.note || w.url }}</span>
+              <button class="pet-mini-btn stop" @click="removeWatcher(w.id)">删</button>
+            </div>
+          </div>
+          <p v-else class="pet-hint">还没有盯梢——对团子说「帮我盯着 XX 的主页有更新就提醒」即可</p>
+        </template>
+
+        <!-- 自动化规则：某应用在前台时自动静音/值守静默 -->
+        <div class="pet-row pet-memory-head" @click="showRules = !showRules">
+          <span class="pet-label">自动化规则</span>
+          <span class="pet-value muted">{{ showRules ? "收起" : `展开（${autoRules.length}）` }}</span>
+        </div>
+        <template v-if="showRules">
+          <div v-if="autoRules.length" class="pet-memory-list">
+            <div v-for="r in autoRules" :key="r.id" class="pet-memory-item">
+              <span class="pet-memory-kind">规则</span>
+              <span class="pet-memory-content">
+                {{ r.match_app }}：{{ [r.mute_media ? "静音" : "", r.standby_silent ? "值守静默" : ""].filter(Boolean).join(" + ") }}
+              </span>
+              <button class="pet-mini-btn stop" @click="removeRule(r.id)">删</button>
+            </div>
+          </div>
+          <p v-else class="pet-hint">
+            还没有规则——对团子说「打开 XX 时帮我静音」「玩游戏时别代回消息」即可创建，规则应用在前台时自动生效
+          </p>
+        </template>
+
+        <!-- 会议模式：检测到会议客户端自动静音+转写纪要 -->
+        <div class="pet-row pet-memory-head" @click="island.toggleMeeting()">
+          <span class="pet-label">会议模式</span>
+          <span class="pet-value muted">
+            {{
+              island.meeting.active
+                ? `进行中（${island.meeting.app}）`
+                : island.meeting.enabled
+                  ? "已开启"
+                  : "已关闭"
+            }}
+          </span>
+          <button class="pet-mini-btn" @click.stop="island.toggleMeeting()">
+            {{ island.meeting.enabled ? "关闭" : "开启" }}
+          </button>
+        </div>
+        <p class="pet-hint">开会时自动静音并记录转写，散会后团子自动整理纪要（腾讯会议 / Zoom / Teams）</p>
       </div>
     </div>
 

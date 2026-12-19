@@ -17,6 +17,18 @@ const ANIM_OPTS = [
   { value: "off", label: "关" },
 ];
 
+// ---- 健康提醒档位 ----
+const HEALTH_OPTS = [
+  { value: 30, label: "30分钟" },
+  { value: 45, label: "45分钟" },
+  { value: 60, label: "60分钟" },
+  { value: 90, label: "90分钟" },
+  { value: 0, label: "关" },
+];
+
+/** 好感度 → 心形颗数（每 50 点 1 颗，最多显示 10 颗） */
+const hearts = computed(() => "❤".repeat(Math.min(10, Math.floor(island.growth.affinity / 50))) || "♡");
+
 /** 今天是否已签到 */
 const signedToday = computed(() => {
   const today = new Date().toISOString().slice(0, 10);
@@ -185,6 +197,45 @@ async function toggleAutostart() {
           </div>
         </div>
         <div class="growth-exp-hint">任务每天 0 点刷新；拖文件到团子上即可投喂</div>
+
+        <div class="growth-affinity">
+          团子已陪你 {{ island.companionDays }} 天 · 好感度
+          <span class="affinity-hearts">{{ hearts }}</span>
+        </div>
+
+        <div class="ach-grid">
+          <div
+            v-for="(meta, id) in island.achievementList"
+            :key="id"
+            class="ach-badge"
+            :class="{ got: island.growth.achievements[id] }"
+            :title="meta.desc"
+          >
+            <span class="ach-icon">{{ island.growth.achievements[id] ? "🏅" : "🔒" }}</span>
+            <span class="ach-name">{{ meta.name }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-section">
+      <span class="section-title">健康提醒</span>
+      <div class="quick-row">
+        <span class="quick-label">提醒间隔</span>
+        <div class="anim-options">
+          <button
+            v-for="opt in HEALTH_OPTS"
+            :key="opt.value"
+            class="toggle-pill"
+            :class="{ on: island.healthMins === opt.value }"
+            @click="island.setHealthMins(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
+      <div class="growth-exp-hint">
+        连续使用电脑达到设定时长时，团子会提醒你起身活动、喝口水；设为「关」则不提醒
       </div>
     </div>
 
@@ -446,5 +497,44 @@ async function toggleAutostart() {
   margin-left: auto;
   font-size: 11px;
   color: #ffd43b;
+}
+.growth-affinity {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #b8b8c9;
+}
+.affinity-hearts {
+  color: #ff8fa3;
+  letter-spacing: 2px;
+}
+.ach-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+  gap: 6px;
+}
+.ach-badge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 7px 4px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  opacity: 0.45;
+  transition: opacity 0.2s ease;
+}
+.ach-badge.got {
+  opacity: 1;
+  background: rgba(255, 212, 59, 0.09);
+}
+.ach-icon {
+  font-size: 15px;
+  line-height: 1;
+}
+.ach-name {
+  font-size: 10.5px;
+  color: #d9d9ea;
+  white-space: nowrap;
 }
 </style>

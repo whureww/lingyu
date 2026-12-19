@@ -17,6 +17,9 @@ pub struct MonitorStats {
     mem_total_gb: f32,
     rx_kbps: f32,
     tx_kbps: f32,
+    /// 系统盘剩余空间（GB）：团子主动预警磁盘快满
+    disk_free_gb: f32,
+    disk_total_gb: f32,
 }
 
 #[tauri::command]
@@ -55,18 +58,38 @@ pub fn get_monitor_stats() -> MonitorStats {
     };
     *prev = Some((Instant::now(), rx_total, tx_total));
 
+    // 系统盘（Windows 所在盘）剩余空间
+    let (disk_free_gb, disk_total_gb) = unsafe {
+        use windows::core::w;
+        use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let mut free: u64 = 0;
+        let mut total: u64 = 0;
+        let mut _free: u64 = 0;
+        if GetDiskFreeSpaceExW(w!("C:\\"), Some(&mut free), Some(&mut total), Some(&mut _free))
+            .is_ok()
+        {
+            (
+                free as f64 / 1024.0 / 1024.0 / 1024.0,
+                total as f64 / 1024.0 / 1024.0 / 1024.0,
+            )
+        } else {
+            (0.0, 0.0)
+        }
+    };
+
     MonitorStats {
         cpu,
         mem_used_gb: (mem_used * 10.0).round() / 10.0,
         mem_total_gb: (mem_total * 10.0).round() / 10.0,
         rx_kbps: (rx_kbps * 10.0).round() / 10.0,
         tx_kbps: (tx_kbps * 10.0).round() / 10.0,
+        disk_free_gb: ((disk_free_gb * 10.0).round() / 10.0) as f32,
+        disk_total_gb: ((disk_total_gb * 10.0).round() / 10.0) as f32,
     }
 }
 
-/// 系统键鼠空闲毫秒数，用于 AI 久坐提醒
-#[tauri::command]
-pub fn get_idle_ms() -> u64 {
+/// 系统键鼠空闲毫秒数（供 AI 久坐提醒与使用时长统计使用）
+pub fn idle_ms() -> u64 {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
@@ -80,4 +103,10 @@ pub fn get_idle_ms() -> u64 {
         }
     }
     0
+}
+
+/// 系统键鼠空闲毫秒数，用于 AI 久坐提醒
+#[tauri::command]
+pub fn get_idle_ms() -> u64 {
+    idle_ms()
 }

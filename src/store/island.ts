@@ -69,6 +69,10 @@ export interface WeatherInfo {
   is_day: number;
   t_max: number;
   t_min: number;
+  /** 未来 6 小时最大降水概率（%，备用源为 0） */
+  rain_6h: number;
+  /** 未来 6 小时最大降温幅度（℃，备用源为 0） */
+  drop_6h: number;
 }
 
 /** 电量信息（笔记本内置电池 / 蓝牙无线设备） */
@@ -341,9 +345,10 @@ export const useIslandStore = defineStore("island", () => {
     desktopLyricsOn.value = show;
   }
 
-  // 主窗口：整点报时
+  // 主窗口：整点报时 + 晚间应用时长日报
   if (getCurrentWebviewWindow().label === "main") {
     window.setInterval(hourlyChime, 20000);
+    window.setInterval(() => void usageReport(), 60000);
   }
 
   // ---- AI ----
@@ -376,7 +381,10 @@ export const useIslandStore = defineStore("island", () => {
   // ---- AI 主动搭话气泡 ----
   const aiBubble = ref<AiBubble | null>(null);
   let bubbleTimer: number | undefined;
+  // ---- 全屏游戏模式：前台窗口全屏时岛缩成小圆点，气泡/弹窗静默不遮挡 ----
+  const fullscreen = ref(false);
   function showAiBubble(bubble: AiBubble, ttlMs = 15000) {
+    if (fullscreen.value) return; // 全屏免打扰：气泡不弹出（值守记录仍会留存）
     aiBubble.value = bubble;
     window.clearTimeout(bubbleTimer);
     bubbleTimer = window.setTimeout(() => {
@@ -505,6 +513,20 @@ export const useIslandStore = defineStore("island", () => {
   async function refreshWeather() {
     try {
       weather.value = await invoke<WeatherInfo>("weather_fetch");
+      // 天气突变预警：未来 6 小时降雨概率高 / 明显降温（每天每类一次）
+      const w = weather.value;
+      if (w.rain_6h >= 50 && alertOncePerDay("rain")) {
+        showAiBubble(
+          { kind: "rest", text: `未来几小时降雨概率 ${w.rain_6h}%，出门记得带伞哦～` },
+          15000,
+        );
+      }
+      if (w.drop_6h >= 6 && alertOncePerDay("drop")) {
+        showAiBubble(
+          { kind: "rest", text: `未来几小时要降温 ${Math.round(w.drop_6h)}℃，注意添衣别着凉啦～` },
+          15000,
+        );
+      }
     } catch {
       // 网络异常时保留上次结果，不打断使用
     }
@@ -535,9 +557,67 @@ export const useIslandStore = defineStore("island", () => {
   // ---- 电量：笔记本电池 + 蓝牙设备，空载时显示在岛体天气两侧 ----
   const batteries = ref<BatteryInfo[]>([]);
 
+  // ---- 团子主动预警：低电量充电提醒 + 系统异常（磁盘/内存/CPU）----
+  // 每类每天最多提醒一次（localStorage 当日去重）
+  function alertOncePerDay(key: string): boolean {
+    const today = new Date().toISOString().slice(0, 10);
+    const storeKey = `island-alert-${key}`;
+    if (localStorage.getItem(storeKey) === today) return false;
+    localStorage.setItem(storeKey, today);
+    return true;
+  }
+
+  function checkLowBattery(list: BatteryInfo[]) {
+    for (const b of list) {
+      if (b.isInternal || b.percentage > 20 || b.percentage === 0) continue;
+      if (!alertOncePerDay(`lowbat-${b.name}`)) continue;
+      showAiBubble(
+        { kind: "rest", text: `${b.name} 只剩 ${b.percentage}% 电啦，记得给它充电哦～` },
+        15000,
+      );
+    }
+  }
+
+  let highCpuStreak = 0;
+  let highMemStreak = 0;
+  async function checkSystemAlerts() {
+    try {
+      const s = await invoke<{
+        cpu: number;
+        memUsedGb: number;
+        memTotalGb: number;
+        diskFreeGb: number;
+      }>("get_monitor_stats");
+      if (s.diskFreeGb > 0 && s.diskFreeGb < 5 && alertOncePerDay("disk")) {
+        showAiBubble(
+          { kind: "rest", text: `主人，系统盘只剩 ${s.diskFreeGb}GB 了，快满啦！记得清理一下～` },
+          15000,
+        );
+      }
+      const memPct = s.memTotalGb > 0 ? (s.memUsedGb / s.memTotalGb) * 100 : 0;
+      highMemStreak = memPct > 90 ? highMemStreak + 1 : 0;
+      if (highMemStreak >= 3 && alertOncePerDay("mem")) {
+        showAiBubble(
+          { kind: "rest", text: `内存用了 ${Math.round(memPct)}%，电脑有点喘不过气啦，是不是开太多东西了？` },
+          15000,
+        );
+      }
+      highCpuStreak = s.cpu > 90 ? highCpuStreak + 1 : 0;
+      if (highCpuStreak >= 5 && alertOncePerDay("cpu")) {
+        showAiBubble(
+          { kind: "rest", text: `CPU 连续高负载 ${Math.round(s.cpu)}%，是不是有什么任务在狂跑？` },
+          15000,
+        );
+      }
+    } catch {
+      // 采集失败静默，下轮再试
+    }
+  }
+
   async function refreshBatteries() {
     try {
       batteries.value = await invoke<BatteryInfo[]>("battery_status");
+      checkLowBattery(batteries.value);
     } catch {
       // WMI/COM 偶发失败时保留上次结果
     }
@@ -545,7 +625,11 @@ export const useIslandStore = defineStore("island", () => {
 
   if (getCurrentWebviewWindow().label === "main") {
     void refreshBatteries();
-    window.setInterval(() => void refreshBatteries(), 30000);
+    void checkSystemAlerts();
+    window.setInterval(() => {
+      void refreshBatteries();
+      void checkSystemAlerts();
+    }, 30000);
   }
 
   // ---- 团子养成：经验等级 + 每日签到 + 每日任务 ----
@@ -589,7 +673,28 @@ export const useIslandStore = defineStore("island", () => {
     signStreak: number;
     taskDate: string;
     tasks: { pomo: boolean; feed: boolean; ai: boolean };
+    /** 成就：id → 解锁日期 */
+    achievements: Record<string, string>;
+    /** 与团子 AI 对话次数 */
+    chatCount: number;
+    /** 好感度（投喂/签到/聊天都会增加） */
+    affinity: number;
+    /** 第一次启动日期（陪伴天数） */
+    firstDate: string;
   }
+
+  /** 成就表：id → (名称, 描述) */
+  const ACHIEVEMENTS: Record<string, { name: string; desc: string }> = {
+    first_sign: { name: "初次见面", desc: "第一次签到" },
+    sign_7: { name: "风雨无阻", desc: "连续签到 7 天" },
+    level_5: { name: "长大了", desc: "团子达到 Lv.5" },
+    level_cap: { name: "满级团子王", desc: "团子达到满级" },
+    first_standby: { name: "第一班岗", desc: "完成第一次值守" },
+    first_meeting: { name: "会议助理", desc: "生成第一份会议纪要" },
+    first_rule: { name: "小管家", desc: "创建第一条自动化规则" },
+    first_skill: { name: "学会了", desc: "保存第一个技能" },
+    chat_100: { name: "话痨搭子", desc: "和团子聊满 100 次" },
+  };
 
   function loadGrowth(): GrowthSave {
     const fresh: GrowthSave = {
@@ -599,6 +704,10 @@ export const useIslandStore = defineStore("island", () => {
       signStreak: 0,
       taskDate: "",
       tasks: { pomo: false, feed: false, ai: false },
+      achievements: {},
+      chatCount: 0,
+      affinity: 0,
+      firstDate: "",
     };
     try {
       const raw = localStorage.getItem("island-growth");
@@ -620,10 +729,17 @@ export const useIslandStore = defineStore("island", () => {
           const t = (p.tasks ?? {}) as Record<string, boolean>;
           fresh.tasks = { pomo: !!t.pomo, feed: !!t.feed, ai: !!t.ai };
         }
+        if (p.achievements && typeof p.achievements === "object") {
+          fresh.achievements = p.achievements as Record<string, string>;
+        }
+        fresh.chatCount = typeof p.chatCount === "number" ? p.chatCount : 0;
+        fresh.affinity = typeof p.affinity === "number" ? p.affinity : 0;
+        fresh.firstDate = typeof p.firstDate === "string" ? p.firstDate : "";
       }
     } catch {
       // 数据损坏则从头养成
     }
+    if (!fresh.firstDate) fresh.firstDate = new Date().toISOString().slice(0, 10);
     fresh.level = levelFromExp(fresh.exp);
     return fresh;
   }
@@ -672,8 +788,36 @@ export const useIslandStore = defineStore("island", () => {
         signStreak: growth.signStreak,
         taskDate: growth.taskDate,
         tasks: growth.tasks,
+        achievements: growth.achievements,
+        chatCount: growth.chatCount,
+        affinity: growth.affinity,
+        firstDate: growth.firstDate,
       }),
     );
+  }
+
+  /** 解锁成就：已有则跳过；新解锁弹气泡庆祝 */
+  function unlock(id: string) {
+    const meta = ACHIEVEMENTS[id];
+    if (!meta || growth.achievements[id]) return;
+    growth.achievements[id] = new Date().toISOString().slice(0, 10);
+    saveGrowth();
+    showAiBubble({ kind: "done", text: `解锁成就「${meta.name}」！${meta.desc}` }, 12000);
+  }
+
+  /** 陪伴天数（从 firstDate 起算） */
+  const companionDays = computed(() => {
+    if (!growth.firstDate) return 1;
+    const diff = Date.now() - new Date(`${growth.firstDate}T00:00:00`).getTime();
+    return Math.max(1, Math.floor(diff / 86400000) + 1);
+  });
+
+  /** AI 对话计数 + 好感度（AiWidget 每次发送成功调用） */
+  function bumpChat() {
+    growth.chatCount += 1;
+    growth.affinity += 1;
+    if (growth.chatCount >= 100) unlock("chat_100");
+    saveGrowth();
   }
 
   /** 加经验：升级时弹气泡 + 庆祝动画（MascotBadge 监听 levelUpTick 播专属小动画） */
@@ -698,18 +842,24 @@ export const useIslandStore = defineStore("island", () => {
         pomodoro.celebrate = false;
       }, 4000);
     }
+    // 等级成就
+    if (growth.level >= 5) unlock("level_5");
+    if (growth.level >= LEVEL_CAP) unlock("level_cap");
     saveGrowth();
   }
 
-  /** 每日签到：+20 基础经验，连续签到每天额外 +2（封顶 +40） */
+  /** 每日签到：+20 基础经验，连续签到每天额外 +2（封顶 +40）；签到也加好感度 */
   function signToday() {
     const today = new Date().toISOString().slice(0, 10);
     if (growth.lastSignDate === today) return;
     const yest = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
     growth.signStreak = growth.lastSignDate === yest ? growth.signStreak + 1 : 1;
     growth.lastSignDate = today;
+    growth.affinity += 2;
     const xp = 20 + Math.min(growth.signStreak - 1, 10) * 2;
     addExp(xp);
+    unlock("first_sign");
+    if (growth.signStreak >= 7) unlock("sign_7");
     showAiBubble(
       { kind: "done", text: `签到成功！连续签到 ${growth.signStreak} 天，团子 +${xp} 经验` },
       8000,
@@ -773,8 +923,31 @@ export const useIslandStore = defineStore("island", () => {
     }
     const fest = FESTIVALS[`${d.getMonth() + 1}-${d.getDate()}`];
     const text = [hello, tip, fest].filter(Boolean).join(" ");
-    window.setTimeout(() => {
-      showAiBubble({ kind: "done", text }, 12000);
+    window.setTimeout(async () => {
+      // 晨报扩展：今日提醒 + 最近值守摘要（有内容才拼进去）
+      const extras: string[] = [];
+      try {
+        const rems = await invoke<
+          Array<{ text: string; daily: boolean; hour: number; minute: number }>
+        >("reminder_list");
+        const today = rems
+          .slice(0, 3)
+          .map(
+            (r) =>
+              `${r.daily ? "每天" : ""}${String(r.hour).padStart(2, "0")}:${String(r.minute).padStart(2, "0")} ${r.text}`,
+          );
+        if (today.length) extras.push(`今日提醒：${today.join("、")}`);
+      } catch {
+        // 忽略
+      }
+      const lastStandby = [...standbyLog.value]
+        .reverse()
+        .find((l) => l.text && !/安静|没有新消息|无新消息/.test(l.text));
+      if (lastStandby) {
+        extras.push(`最近值守：${lastStandby.time} ${lastStandby.text.slice(0, 60)}`);
+      }
+      const full = [text, ...extras].filter(Boolean).join(" ");
+      showAiBubble({ kind: "done", text: full.slice(0, 300) }, 20000);
       pomodoro.celebrate = true;
       window.setTimeout(() => {
         pomodoro.celebrate = false;
@@ -804,6 +977,36 @@ export const useIslandStore = defineStore("island", () => {
   }
 
   let lastChime = "";
+
+  /** 晚 21:30 后汇总当天应用使用时长，每天只播报一次 */
+  async function usageReport() {
+    const d = new Date();
+    if (d.getHours() < 21 || (d.getHours() === 21 && d.getMinutes() < 30)) return;
+    const key = d.toDateString();
+    if (localStorage.getItem("island-usage-report") === key) return;
+    localStorage.setItem("island-usage-report", key);
+    try {
+      const day = await invoke<{ date: string; apps: Record<string, number> }>("usage_today");
+      const entries = Object.entries(day.apps)
+        .filter(([, s]) => s >= 300)
+        .sort((a, b) => b[1] - a[1]);
+      if (!entries.length) return;
+      const fmt = (s: number) =>
+        s >= 3600 ? `${(s / 3600).toFixed(1)}小时` : `${Math.round(s / 60)}分钟`;
+      const top = entries
+        .slice(0, 3)
+        .map(([app, s]) => `${app} ${fmt(s)}`)
+        .join("、");
+      const rest = entries.slice(3).reduce((t, [, s]) => t + s, 0);
+      const total = entries.reduce((t, [, s]) => t + s, 0);
+      let text = `今日电脑日报：${top}`;
+      if (rest >= 300) text += `，其它 ${fmt(rest)}`;
+      if (total >= 36000) text += "。今天用得挺久哦，早点休息~";
+      showAiBubble({ kind: "rest", text }, 18000);
+    } catch {
+      // 统计不可用时静默跳过
+    }
+  }
 
   // ---- 剪贴板嗅探提示 ----
   const clipToast = ref<ClipSniff | null>(null);
@@ -869,6 +1072,8 @@ export const useIslandStore = defineStore("island", () => {
       window.setTimeout(() => {
         feeding.value = false;
         addExp(10);
+        growth.affinity += 8;
+        saveGrowth();
         completeTask("feed");
         showAiBubble({ kind: "done", text: "嗝~ 消化好了！总结这就来：" }, 8000);
         const sizeKb = Math.max(1, Math.round(file.size / 1024));
@@ -972,6 +1177,31 @@ export const useIslandStore = defineStore("island", () => {
   let taskFailCount = 0;
   let standbyRounds = 0; // 已执行的值守轮数
   const standbySession: string[] = []; // 本次值守每轮汇报，主人回来时汇总播报
+
+  // 值守记录（持久化）：每轮汇报存档，AI 设置面板可回看
+  const standbyLog = ref<{ time: string; text: string }[]>(
+    (() => {
+      try {
+        return JSON.parse(localStorage.getItem("island-standby-log") ?? "[]") as {
+          time: string;
+          text: string;
+        }[];
+      } catch {
+        return [];
+      }
+    })(),
+  );
+  function pushStandbyLog(text: string) {
+    if (!text.trim()) return;
+    standbyLog.value.push({
+      time: new Date().toLocaleString("zh-CN", { hour12: false }).slice(5, 16),
+      text: text.slice(0, 140),
+    });
+    if (standbyLog.value.length > 50) {
+      standbyLog.value = standbyLog.value.slice(-50);
+    }
+    localStorage.setItem("island-standby-log", JSON.stringify(standbyLog.value));
+  }
   // 调试时间线：持久化到 localStorage + 落盘 pet_debug.log（应用重启后仍可回溯）
   const petLog: string[] = (() => {
     try {
@@ -1109,11 +1339,14 @@ export const useIslandStore = defineStore("island", () => {
     }
 
     // 2) 代主人值守状态机：3 分钟无操作 → 接管；真实操作（排除团子自己的注入，由 Rust 侧精确记录）→ 停
+    // 番茄钟专注或自动化规则「值守静默」期间不接管也不推进，条件解除自动恢复
+    const focusSilent =
+      (pomodoro.phase === "focus" && !pomodoro.paused) || standbySilent.value;
     try {
       const idle = await invoke<number>("get_idle_ms");
       const lastInject = await invoke<number>("pet_last_inject_at");
       const injectDiffSec = lastInject > 0 ? Math.round((Date.now() - lastInject) / 1000) : 9999;
-      if (petStandby.armed && !petStandby.replying && idle >= 180000) {
+      if (petStandby.armed && !petStandby.replying && !focusSilent && idle >= 180000) {
         petStandby.replying = true;
         standbyRounds = 0;
         standbySession.length = 0;
@@ -1131,7 +1364,7 @@ export const useIslandStore = defineStore("island", () => {
         showAiBubble({ kind: "done", text: `回来啦！值守汇报：${report}` }, 30000);
       }
       // 固定冷却节拍：距团子最近一次模拟输入超过 12 秒即可开下一轮（tick 每 30 秒检查）
-      if (petStandby.replying && idle >= 15000 && injectDiffSec > 12) {
+      if (petStandby.replying && !focusSilent && idle >= 15000 && injectDiffSec > 12) {
         petTrace(`值守轮${standbyRounds + 1}启动：idle=${Math.round(idle / 1000)}s`);
         petBusy = true;
         aiState.value = "thinking";
@@ -1140,6 +1373,8 @@ export const useIslandStore = defineStore("island", () => {
           standbyRounds += 1;
           petTrace(`值守轮完成：${text.slice(0, 60)}`);
           standbySession.push(text.slice(0, 80));
+          pushStandbyLog(text);
+          unlock("first_standby");
           if (text && !/安静|没有新消息|无新消息/.test(text)) {
             showAiBubble({ kind: "done", text }, 10000);
           }
@@ -1189,6 +1424,10 @@ export const useIslandStore = defineStore("island", () => {
     let toastTimer: number | undefined;
     await listen<{ app: string }>("pet-toast", (e) => {
       if (!petStandby.armed || petStandby.replying) return;
+      if ((pomodoro.phase === "focus" && !pomodoro.paused) || standbySilent.value) {
+        petTrace(`专注/规则静默：${e.payload.app} 通知暂不接管`);
+        return;
+      }
       petTrace(`通知到达：${e.payload.app}`);
       showAiBubble({ kind: "update", text: `${e.payload.app} 来新消息啦～ 2 分钟没动静我就去替你回` }, 8000);
       window.clearTimeout(toastTimer);
@@ -1243,6 +1482,7 @@ export const useIslandStore = defineStore("island", () => {
       const text = reply.content.trim();
       standbyRounds += 1;
       standbySession.push(text.slice(0, 80));
+      pushStandbyLog(text);
       petTrace(`通知接管轮完成：${text.slice(0, 60)}`);
       if (text) showAiBubble({ kind: "done", text }, 12000);
     } catch (e) {
@@ -1260,6 +1500,148 @@ export const useIslandStore = defineStore("island", () => {
     window.setInterval(() => void petEngineTick(), 10000);
   }
 
+  // ---- 全屏模式 + 锁屏自动值守 ----
+  // 全屏事件：Rust 2 秒轮询前台窗口，状态变化才推送
+  if (getCurrentWebviewWindow().label === "main") {
+    void listen<boolean>("island-fullscreen", (e) => {
+      fullscreen.value = e.payload;
+    });
+    // 锁屏 = 主人离开的准确信号：布防中直接进入值守（无需等 3 分钟空闲）
+    // 解锁交给既有"判定主人回来"逻辑自动停手播简报
+    void listen("session-lock", () => {
+      if (petStandby.armed && !petStandby.replying && !standbySilent.value) {
+        petStandby.replying = true;
+        petTrace("锁屏：自动进入值守");
+      }
+    });
+    void listen("session-unlock", () => {
+      petTrace("解锁：主人回来了");
+    });
+    // 划词唤起：Ctrl+Alt+Q 抓取选中文本，团子气泡内直接解读
+    let clipAsking = false;
+    void listen<string>("clip-ask", async (e) => {
+      const text = (e.payload ?? "").trim();
+      if (clipAsking || !text) return;
+      clipAsking = true;
+      showAiBubble({ kind: "rest", text: "团子正在看你选中的内容…" }, 4000);
+      try {
+        const reply = await invoke<{ content: string }>("ai_chat", {
+          messages: [
+            {
+              role: "user",
+              content:
+                `主人在电脑上选中了这段内容，请用一两句话帮他处理：英文或代码给中文解释，` +
+                `中文长文给一句话总结，看着像疑问就直接回答。\n\n${text.slice(0, 1500)}`,
+            },
+          ],
+        });
+        const out = reply.content.trim().slice(0, 220) || "（团子没想出怎么解读它…）";
+        showAiBubble({ kind: "done", text: out }, 20000);
+      } catch {
+        showAiBubble({ kind: "error", text: "团子网络不太好，划词解读失败了…" }, 8000);
+      } finally {
+        clipAsking = false;
+      }
+    });
+    // 自然语言提醒到期：气泡播报
+    void listen<string>("reminder-due", (e) => {
+      showAiBubble({ kind: "update", text: `⏰ 提醒：${e.payload}` }, 30000);
+    });
+    // 网页更新盯梢：关注页面内容变化
+    void listen<{ url: string; note: string }>("webwatch-update", (e) => {
+      const note = e.payload.note || e.payload.url;
+      showAiBubble({ kind: "update", text: `叮！你盯的「${note}」有更新啦，快去看看～` }, 20000);
+    });
+    // 前台应用变化：自动化规则匹配（静音/值守静默）
+    void listen<string>("island-foreground", (e) => {
+      void applyAutoRules(e.payload ?? "");
+    });
+    // 会议模式：开始 / 结束 / 纪要
+    void listen<string>("meeting-start", (e) => {
+      meeting.active = true;
+      meeting.app = e.payload;
+      showAiBubble(
+        { kind: "update", text: `检测到「${e.payload}」会议，已静音并开始记录，结束后给你出纪要～` },
+        15000,
+      );
+    });
+    void listen<string>("meeting-end", () => {
+      meeting.active = false;
+      showAiBubble({ kind: "rest", text: "会议结束啦，团子正在整理纪要，稍等一下…" }, 12000);
+    });
+    void listen<{ app: string; summary: string }>("meeting-summary", (e) => {
+      showAiBubble({ kind: "done", text: String(e.payload.summary).slice(0, 400) }, 60000);
+      pushStandbyLog(`会议纪要（${e.payload.app}）：${String(e.payload.summary).slice(0, 100)}`);
+      unlock("first_meeting");
+    });
+  }
+
+  // ---- 自动化规则：某应用在前台时自动静音 / 值守静默 ----
+  const autoRules = ref<
+    Array<{ id: string; match_app: string; mute_media: boolean; standby_silent: boolean }>
+  >([]);
+  /** 规则命中「值守静默」时为 true，值守状态机据此停手 */
+  const standbySilent = ref(false);
+  let ruleMuted = false;
+  let ruleSavedVolume = 40;
+
+  async function loadRules() {
+    try {
+      autoRules.value = await invoke<
+        Array<{ id: string; match_app: string; mute_media: boolean; standby_silent: boolean }>
+      >("rule_list");
+      if (autoRules.value.length) unlock("first_rule");
+    } catch {
+      autoRules.value = [];
+    }
+  }
+  async function removeRule(id: string) {
+    await invoke("rule_remove", { id });
+    await loadRules();
+  }
+
+  /** 前台应用变化：命中规则执行动作，切走自动恢复音量 */
+  async function applyAutoRules(appName: string) {
+    const name = appName.toLowerCase();
+    const hit = autoRules.value.find((r) => name.includes(r.match_app.toLowerCase()));
+    standbySilent.value = hit?.standby_silent ?? false;
+    if (hit?.mute_media && !ruleMuted) {
+      const vol = await invoke<{ volume: number; muted: boolean }>("get_volume").catch(
+        () => null,
+      );
+      if (vol && !vol.muted) ruleSavedVolume = vol.volume;
+      await invoke("set_volume", { level: 0 }).catch(() => null);
+      ruleMuted = true;
+      petTrace(`规则生效：「${name}」在前台，已静音`);
+    } else if (!hit?.mute_media && ruleMuted) {
+      await invoke("set_volume", { level: ruleSavedVolume }).catch(() => null);
+      ruleMuted = false;
+      petTrace(`规则解除：离开规则应用，恢复音量 ${ruleSavedVolume}`);
+    }
+  }
+  void loadRules();
+
+  // ---- 会议模式：检测到会议客户端自动静音+转写，结束生成纪要 ----
+  const meeting = reactive({ enabled: true, active: false, app: "" });
+  async function loadMeeting() {
+    const st = await invoke<{
+      enabled: boolean;
+      active: boolean;
+      app: string;
+      transcript_len: number;
+    }>("meeting_status").catch(() => null);
+    if (st) {
+      meeting.enabled = st.enabled;
+      meeting.active = st.active;
+      meeting.app = st.app;
+    }
+  }
+  function toggleMeeting() {
+    meeting.enabled = !meeting.enabled;
+    void invoke("meeting_set_enabled", { enabled: meeting.enabled });
+  }
+  void loadMeeting();
+
   // ---- 形象心情 ----
   const mascotMood = computed<MascotMood>(() => {
     if (feeding.value) return "eat";
@@ -1275,10 +1657,26 @@ export const useIslandStore = defineStore("island", () => {
     return "idle";
   });
 
-  // ---- 久坐提醒（仅主窗口运行） ----
+  // ---- 久坐/喝水提醒（仅主窗口运行；间隔在设置里调，0=关闭） ----
+  const healthMins = ref(Number(localStorage.getItem("island-health-mins") ?? 60) || 0);
+  function setHealthMins(n: number) {
+    healthMins.value = n;
+    localStorage.setItem("island-health-mins", String(n));
+    activeSince = 0;
+  }
   let activeSince = 0;
+  let healthRound = 0;
+  const HEALTH_MSGS = [
+    "连续用电脑一阵子啦，起来伸个懒腰，活动活动~",
+    "记得喝口水哦，团子帮你看着水杯（其实帮不上）",
+    "该起身走两步啦，顺便让眼睛看看远处休息一下",
+    "喝口水 + 站起来晃两下，回来团子还在原地等你~",
+  ];
   window.setInterval(() => {
     if (getCurrentWebviewWindow().label !== "main") return;
+    if (healthMins.value <= 0) return;
+    // 番茄钟自带休息节奏，专注期间不叠加提醒
+    if (pomodoro.phase !== "idle") return;
     void invoke<number>("get_idle_ms").then((idleMs) => {
       if (idleMs > 5 * 60000) {
         // 离开超过 5 分钟视为已休息
@@ -1289,9 +1687,12 @@ export const useIslandStore = defineStore("island", () => {
         activeSince = Date.now();
         return;
       }
-      if (Date.now() - activeSince >= 60 * 60000 && !aiBubble.value) {
+      if (Date.now() - activeSince >= healthMins.value * 60000 && !aiBubble.value) {
         activeSince = Date.now();
-        showAiBubble({ kind: "rest", text: "连续用电脑一小时啦，起来伸个懒腰吧~" }, 30000);
+        showAiBubble(
+          { kind: "rest", text: HEALTH_MSGS[healthRound++ % HEALTH_MSGS.length] },
+          30000,
+        );
       }
     });
   }, 30000);
@@ -1373,6 +1774,20 @@ export const useIslandStore = defineStore("island", () => {
     petTask,
     animSpeed,
     setAnimSpeed,
+    fullscreen,
+    standbyLog,
+    autoRules,
+    loadRules,
+    removeRule,
+    standbySilent,
+    meeting,
+    toggleMeeting,
+    healthMins,
+    setHealthMins,
+    bumpChat,
+    unlockAchievement: unlock,
+    achievementList: ACHIEVEMENTS,
+    companionDays,
     petStandby,
     stopPetTask,
     togglePetStandby,

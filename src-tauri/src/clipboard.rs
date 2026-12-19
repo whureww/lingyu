@@ -52,6 +52,36 @@ pub fn get_clipboard_history() -> Vec<ClipItem> {
     HISTORY.lock().unwrap().clone()
 }
 
+/// 模拟 Ctrl+C 复制当前选中文本并读取（划词唤起团子用）
+pub fn copy_selection_text() -> Option<String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+    };
+    let key = |vk: u16, up: bool| {
+        let mut inp = INPUT::default();
+        inp.r#type = INPUT_KEYBOARD;
+        inp.Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(vk),
+            dwFlags: if up { KEYEVENTF_KEYUP } else { windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS(0) },
+            ..Default::default()
+        };
+        inp
+    };
+    let inputs = [key(0x11, false), key(0x43, false), key(0x43, true), key(0x11, true)];
+    unsafe {
+        SendInput(&mut inputs.clone(), std::mem::size_of::<INPUT>() as i32);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let mut clipboard = arboard::Clipboard::new().ok()?;
+    let text = clipboard.get_text().ok()?;
+    let t = text.trim().to_string();
+    if t.is_empty() {
+        None
+    } else {
+        Some(t)
+    }
+}
+
 /// 复制历史条目回剪贴板，并把它移到历史最顶部
 #[tauri::command]
 pub fn copy_clipboard_text(text: String) -> Result<(), String> {

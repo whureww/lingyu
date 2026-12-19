@@ -54,6 +54,10 @@ pub struct WeatherNow {
     pub is_day: u32,
     pub t_max: f64,
     pub t_min: f64,
+    /// 未来 6 小时最大降水概率（%）：>50 时团子提醒带伞。备用源给 0（不判断）
+    pub rain_6h: u32,
+    /// 未来 6 小时相对当前的最大降温幅度（℃）：≥6 时提醒加衣。备用源给 0
+    pub drop_6h: f64,
 }
 
 fn client() -> Result<reqwest::blocking::Client, String> {
@@ -312,16 +316,41 @@ fn weather_fetch_blocking(app: &AppHandle) -> Result<WeatherNow, String> {
         .or_else(|_| fetch_wttr(lat, lon, &name))
 }
 
-/// Open-Meteo 当前天气
+/// Open-Meteo 当前天气 + 未来 6 小时降雨/降温摘要
 fn fetch_open_meteo(lat: f64, lon: f64, name: &str) -> Result<WeatherNow, String> {
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}\
          &current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m\
+         &hourly=precipitation_probability,temperature_2m\
          &daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto"
     );
     let resp = client()?.get(&url).send().map_err(|e| e.to_string())?;
     let value: Value = resp.json().map_err(|e| e.to_string())?;
     let cur = &value["current"];
+
+    // 未来 6 小时（含当前小时）降水概率峰值与最大降温幅度
+    let mut rain_6h: u32 = 0;
+    let mut drop_6h: f64 = 0.0;
+    let now_temp = cur["temperature_2m"].as_f64().unwrap_or(0.0);
+    if let Some(arr) = value.pointer("/hourly/precipitation_probability").and_then(|v| v.as_array()) {
+        rain_6h = arr
+            .iter()
+            .take(6)
+            .filter_map(|v| v.as_u64())
+            .max()
+            .unwrap_or(0) as u32;
+    }
+    if let Some(arr) = value.pointer("/hourly/temperature_2m").and_then(|v| v.as_array()) {
+        let min6 = arr
+            .iter()
+            .take(6)
+            .filter_map(|v| v.as_f64())
+            .fold(f64::INFINITY, f64::min);
+        if min6.is_finite() && min6 < now_temp {
+            drop_6h = now_temp - min6;
+        }
+    }
+
     Ok(WeatherNow {
         city: name.to_string(),
         temp: cur["temperature_2m"].as_f64().unwrap_or(0.0),
@@ -332,6 +361,8 @@ fn fetch_open_meteo(lat: f64, lon: f64, name: &str) -> Result<WeatherNow, String
         is_day: cur["is_day"].as_u64().unwrap_or(1) as u32,
         t_max: value.pointer("/daily/temperature_2m_max/0").and_then(|v| v.as_f64()).unwrap_or(0.0),
         t_min: value.pointer("/daily/temperature_2m_min/0").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        rain_6h,
+        drop_6h: (drop_6h * 10.0).round() / 10.0,
     })
 }
 
@@ -359,6 +390,8 @@ fn fetch_wttr(lat: f64, lon: f64, name: &str) -> Result<WeatherNow, String> {
         is_day: wttr_is_day(&day),
         t_max: num(&day, "maxtempC").unwrap_or(0.0),
         t_min: num(&day, "mintempC").unwrap_or(0.0),
+        rain_6h: 0,
+        drop_6h: 0.0,
     })
 }
 

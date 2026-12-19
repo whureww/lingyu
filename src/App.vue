@@ -130,9 +130,29 @@ function deviceIcon(b: { name: string }): string {
 function onClipToastClick() {
   const toast = island.clipToast;
   island.dismissClipToast();
-  if (toast?.kind === "url") {
+  if (!toast) return;
+  if (toast.kind === "url") {
     void invoke("open_url", { url: toast.text });
+    return;
   }
+  // 其余类型点击即交给团子加工（代码解释/报错分析/内容总结）
+  const promptByKind: Record<string, string> = {
+    code: "帮主人解释这段内容的用途（是验证码就说明它大概是什么）：",
+    error: "帮主人分析这个报错的原因和解决方法：",
+    json: "帮主人解释这个 JSON 的结构和用途：",
+  };
+  const prompt = `${promptByKind[toast.kind] ?? "帮主人一句话总结这段内容："}\n\n${toast.text.slice(0, 1500)}`;
+  island.showAiBubble({ kind: "rest", text: "团子正在处理剪贴板内容…" }, 4000);
+  void invoke<{ content: string }>("ai_chat", { messages: [{ role: "user", content: prompt }] })
+    .then((reply) => {
+      island.showAiBubble(
+        { kind: "done", text: reply.content.trim().slice(0, 220) || "（没总结出什么…）" },
+        20000,
+      );
+    })
+    .catch(() => {
+      island.showAiBubble({ kind: "error", text: "团子网络不太好，处理失败了…" }, 8000);
+    });
 }
 
 // ---- 岛体右键自定义菜单（拦截 WebView2 原生网页菜单）----
@@ -429,12 +449,17 @@ onUnmounted(() => {
       </button>
       <button class="ctx-item danger" @click="ctxQuit">退出程序</button>
     </div>
-    <div class="island" :class="[island.mode, `anim-${island.animSpeed}`]">
+    <div
+      class="island"
+      :class="[island.mode, `anim-${island.animSpeed}`, { tiny: island.fullscreen && island.mode === 'compact' }]"
+    >
     <div class="island-inner" @mousedown="onMouseDown" @click="onInnerClick">
       <template v-if="island.mode === 'compact'">
         <MascotBadge />
+        <!-- 提示条与主内容切换：先淡出旧内容再淡入新内容，避免瞬间跳变 -->
+        <Transition name="slot" mode="out-in">
         <div
-          v-if="island.phone.toast"
+          v-if="island.phone.toast && !island.fullscreen"
           class="zone-compact compact-toast"
           @click.stop="island.dismissPhoneToast(); island.openWidget('phone')"
         >
@@ -444,7 +469,7 @@ onUnmounted(() => {
           </span>
         </div>
         <div
-          v-else-if="island.clipToast"
+          v-else-if="island.clipToast && !island.fullscreen"
           class="zone-compact compact-toast"
           @click.stop="onClipToastClick"
         >
@@ -455,60 +480,79 @@ onUnmounted(() => {
           <span class="toast-text">{{ island.clipToast.text }}</span>
         </div>
         <div v-else class="zone-compact">
-          <template v-if="compactPomoText">
-            <span class="compact-pomo">
-              <SvgIcon :icon="pomoIcon" :size="14" />
-              {{ compactPomoText }}
-            </span>
-          </template>
+          <!-- 四种收起态内容（番茄钟/媒体/电量+天气/标题）按 key 切换，配合 slot 过渡淡入淡出 -->
+          <Transition name="slot" mode="out-in">
+          <span v-if="compactPomoText" key="pomo" class="compact-pomo">
+            <SvgIcon :icon="pomoIcon" :size="14" />
+            {{ compactPomoText }}
+          </span>
           <!-- 播放中的媒体：跳动条 + 封面 + 文字/歌词 -->
-          <template v-else-if="compactMediaText">
+          <span v-else-if="compactMediaText" key="media" class="compact-media-row">
             <span class="eq"><i /><i /><i /><i /></span>
-            <img v-if="compactArtUrl" class="compact-art" :src="compactArtUrl" alt="" />
+            <img
+              v-if="compactArtUrl"
+              :key="compactArtUrl"
+              class="compact-art"
+              :src="compactArtUrl"
+              alt=""
+            />
             <span class="compact-media">
               <MarqueeText :text="compactMediaText" />
             </span>
-          </template>
-          <!-- 空载：圆环电量 chips（图标居内、圆环=电量、读数在圆下）+ 天气 -->
-          <template v-else-if="batteryChips.length || compactWeatherText">
-            <span
-              v-for="b in batteryChips"
-              :key="b.name"
-              class="compact-battery"
-              :title="b.name"
-            >
-              <span class="battery-ring-wrap">
-                <svg
-                  class="battery-ring"
-                  viewBox="0 0 30 30"
-                  width="24"
-                  height="24"
-                  aria-hidden="true"
-                >
-                  <circle class="ring-bg" cx="15" cy="15" r="12.5" />
-                  <circle
-                    class="ring-val"
-                    :class="{ low: b.percentage <= 20 }"
-                    cx="15"
-                    cy="15"
-                    r="12.5"
-                    :stroke-dasharray="RING_CIRC"
-                    :stroke-dashoffset="RING_CIRC * (1 - b.percentage / 100)"
+          </span>
+          <!-- 空载：圆环电量 chips（图标居内、圆环=电量、读数在圆下）+ 天气。
+               设备接入/断开用弹性缩放动画进出，剩余 chips 平滑滑位补缺 -->
+          <span
+            v-else-if="batteryChips.length || compactWeatherText"
+            key="info"
+            class="compact-info-row"
+          >
+            <TransitionGroup name="bat" tag="span" class="battery-chips">
+              <span
+                v-for="b in batteryChips"
+                :key="b.name"
+                class="compact-battery"
+                :title="b.name"
+              >
+                <span class="battery-ring-wrap">
+                  <svg
+                    class="battery-ring"
+                    viewBox="0 0 30 30"
+                    width="24"
+                    height="24"
+                    aria-hidden="true"
+                  >
+                    <circle class="ring-bg" cx="15" cy="15" r="12.5" />
+                    <circle
+                      class="ring-val"
+                      :class="{ low: b.percentage <= 20 }"
+                      cx="15"
+                      cy="15"
+                      r="12.5"
+                      :stroke-dasharray="RING_CIRC"
+                      :stroke-dashoffset="RING_CIRC * (1 - b.percentage / 100)"
+                    />
+                  </svg>
+                  <!-- 图标变化（如插入充电）时带 key 重建，轻微弹出 -->
+                  <SvgIcon
+                    :key="b.icon"
+                    :icon="b.icon"
+                    :size="11"
+                    class="battery-ring-icon ring-icon-swap"
                   />
-                </svg>
-                <SvgIcon :icon="b.icon" :size="11" class="battery-ring-icon" />
+                </span>
+                <span class="battery-pct">{{ b.percentage }}</span>
               </span>
-              <span class="battery-pct">{{ b.percentage }}</span>
-            </span>
+            </TransitionGroup>
             <span v-if="compactWeatherText" class="compact-weather">
               <SvgIcon :icon="weatherIcon" :size="16" />
               {{ compactWeatherText }}
             </span>
-          </template>
-          <template v-else>
-            <span class="island-title">灵屿</span>
-          </template>
+          </span>
+          <span v-else key="title" class="island-title">灵屿</span>
+          </Transition>
         </div>
+        </Transition>
       </template>
 
       <template v-else-if="island.mode === 'expanded'">

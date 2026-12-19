@@ -43,6 +43,17 @@ body,
   padding: 0 8px;
 }
 
+/* 全屏游戏模式：前台全屏时岛缩成半透明小圆点，内容隐藏，不挡游戏 */
+.island.tiny {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  opacity: 0.55;
+}
+.island.tiny .island-inner {
+  opacity: 0;
+}
+
 .island.expanded {
   width: 640px;
   height: 400px;
@@ -840,6 +851,64 @@ body,
   border-radius: 7px;
   object-fit: cover;
   border: 1px solid rgba(255, 255, 255, 0.14);
+  animation: art-in 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+/* 封面切换交叉淡入：:key 变化重建元素重放动画 */
+@keyframes art-in {
+  from {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 收起态内容区（番茄钟/媒体/电量/标题）切换时的柔和淡入 */
+.zone-compact > * {
+  animation: zone-in 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes zone-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 收起态内容切换（提示条/番茄钟/媒体/电量/标题）：out-in 双向淡入淡出 */
+.slot-enter-active,
+.slot-leave-active {
+  transition:
+    opacity 0.18s ease,
+    transform 0.18s ease;
+}
+.slot-enter-from {
+  opacity: 0;
+  transform: translateY(5px);
+}
+.slot-leave-to {
+  opacity: 0;
+  transform: translateY(-5px);
+}
+
+/* 媒体行 / 电量+天气行：包裹一层让 Transition 单根节点管理 */
+.compact-media-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.compact-info-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .compact-battery {
@@ -849,6 +918,32 @@ body,
   gap: 1px;
   flex-shrink: 0;
   padding: 0 5px;
+}
+/* 设备接入/断开动画：弹性缩放进出，离开时绝对定位让剩余 chips 平滑滑位补缺 */
+.battery-chips {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+  gap: 2px;
+}
+.bat-enter-active {
+  transition:
+    opacity 0.45s cubic-bezier(0.34, 1.45, 0.64, 1),
+    transform 0.45s cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+.bat-leave-active {
+  position: absolute;
+  transition:
+    opacity 0.28s ease,
+    transform 0.28s ease;
+}
+.bat-enter-from,
+.bat-leave-to {
+  opacity: 0;
+  transform: scale(0.2);
+}
+.bat-move {
+  transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .battery-ring-wrap {
   position: relative;
@@ -873,12 +968,28 @@ body,
 }
 .battery-ring .ring-val.low {
   stroke: #f2a35c;
+  animation: ring-breath 2s ease-in-out infinite;
+}
+@keyframes ring-breath {
+  50% {
+    stroke-opacity: 0.3;
+  }
 }
 .battery-ring-icon {
   position: absolute;
   inset: 0;
   margin: auto;
   color: #d9d9ea;
+}
+/* 圆环内图标变化（插入充电/设备图标切换）时轻微弹出 */
+.ring-icon-swap {
+  animation: ring-icon-pop 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@keyframes ring-icon-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
 }
 .battery-pct {
   font-size: 9px;

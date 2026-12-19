@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import type { PhoneNotification } from "../store/island";
 import { useIslandStore } from "../store/island";
 
@@ -195,6 +196,32 @@ async function deleteFile(name: string) {
     await openDir(filePath.value);
   } catch (e) {
     fileError.value = String(e);
+  }
+}
+
+/** PC → 手机：弹文件选择框，把选中的文件推送到当前手机目录 */
+const uploading = ref(false);
+async function uploadFile() {
+  const serial = activeSerial.value;
+  if (!serial) {
+    fileError.value = "没有已连接的设备";
+    return;
+  }
+  const picked = await openFileDialog({ multiple: false }).catch(() => null);
+  if (!picked) return;
+  uploading.value = true;
+  fileError.value = "";
+  try {
+    await invoke("phone_push_file", {
+      serial,
+      local: picked,
+      remoteDir: filePath.value,
+    });
+    await openDir(filePath.value);
+  } catch (e) {
+    fileError.value = String(e);
+  } finally {
+    uploading.value = false;
   }
 }
 
@@ -393,6 +420,9 @@ onUnmounted(() => unlisteners.forEach((f) => f?.()));
       <div class="file-nav">
         <button class="toolbar-btn" @click="openDir(parentPath(filePath))">上级</button>
         <span class="file-path">{{ filePath }}</span>
+        <button class="toolbar-btn" :disabled="uploading" @click="uploadFile">
+          {{ uploading ? "上传中..." : "上传到手机" }}
+        </button>
         <button class="toolbar-btn" @click="openDir(filePath)">刷新</button>
       </div>
       <p v-if="fileError" class="record-error">{{ fileError }}</p>

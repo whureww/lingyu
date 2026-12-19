@@ -296,6 +296,109 @@ fn tool_specs() -> Value {
                     "required": ["key"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "set_reminder",
+                "description": "设置提醒，到点团子气泡播报。时间表达式支持：15:30（今天，已过则明天）、每天 20:00、明天 9:00、30分钟后",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string", "description": "提醒内容" },
+                        "time_expr": { "type": "string", "description": "时间表达式" }
+                    },
+                    "required": ["text", "time_expr"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "save_skill",
+                "description": "把一套操作流程存成命名技能，以后主人一句话或一键就能重放。instruction 写成清晰的操作指令（用什么工具、开什么、做什么）",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "技能名，如「打开B站搜团子舞」" },
+                        "instruction": { "type": "string", "description": "完整操作指令" }
+                    },
+                    "required": ["name", "instruction"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_skill",
+                "description": "取回指定技能的操作指令，拿到后立即照着用工具执行整套操作",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "技能名" }
+                    },
+                    "required": ["name"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "watch_url",
+                "description": "盯梢一个网页（如 UP 主主页），内容有变化时团子提醒主人。10 分钟检查一次",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "网页地址" },
+                        "note": { "type": "string", "description": "盯什么（如「UP 主更新」）" }
+                    },
+                    "required": ["url", "note"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "unwatch_url",
+                "description": "取消盯梢某个网页",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "网页地址" }
+                    },
+                    "required": ["url"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "save_rule",
+                "description": "创建/更新自动化规则：当某应用在前台时自动静音或值守静默。主人说「打开 XX 时帮我静音」「玩游戏时别代回消息」时用。match_app 填进程名关键词（如 wemeet / cloudmusic），不确定时可先用 list_windows 看看",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "match_app": { "type": "string", "description": "应用进程名关键词（小写）" },
+                        "mute_media": { "type": "boolean", "description": "该应用在前台时静音" },
+                        "standby_silent": { "type": "boolean", "description": "该应用在前台时值守静默" }
+                    },
+                    "required": ["match_app", "mute_media", "standby_silent"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "remove_rule",
+                "description": "删除自动化规则（按应用名关键词匹配删除）",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "match_app": { "type": "string", "description": "应用名关键词" }
+                    },
+                    "required": ["match_app"]
+                }
+            }
         }
     ])
 }
@@ -312,7 +415,11 @@ fn system_prompt(app: &AppHandle, mode: &str, query: &str) -> String {
 4. 高危操作（删文件、执行命令、写文件）先用一句话说明你要做什么、有什么后果；\n\
 5. 最终回复保持 1~3 句，像宠物说话，用大白话汇报做了什么、结果如何；\n\
 6. 重复动作（刷视频、连续滚动、连按下一首）可以在同一次回复里连续调用多个工具，不必每动一下就截屏确认——截一次看清界面后放手连做几次再汇报；\n\
-7. 主人要你一直做某件事（自己刷视频、持续盯着）时，用 start_activity 启动持续任务，前端会自动推进；主人说停下用 stop_activity；主人去忙让你盯消息用 standby_reply（回来后 disarm）。",
+7. 主人要你一直做某件事（自己刷视频、持续盯着）时，用 start_activity 启动持续任务，前端会自动推进；主人说停下用 stop_activity；主人去忙让你盯消息用 standby_reply（回来后 disarm）；\n\
+8. 主人让你到点提醒他，用 set_reminder（时间支持 15:30、每天 20:00、明天 9:00、30分钟后），设置成功要复述时间和内容确认；\n\
+9. 主人想让你记住一套操作以后重放，把整套流程整理成一条清晰指令用 save_skill(name, instruction) 存成技能；主人说「用技能 XX」时先 run_skill 拿回指令再立即照着执行；\n\
+10. 主人想让你盯着某个网页/UP 主等更新，用 watch_url(url, note) 注册（note 写清楚盯什么），有变化团子会提醒；不想盯了用 unwatch_url；\n\
+11. 主人想要「打开某应用时自动静音/别代回消息」，用 save_rule(match_app, mute_media, standby_silent) 存规则；主人说删除某条规则用 remove_rule。规则设置成功要复述确认。",
     );
     p.push_str(&crate::pet::memories_prompt(app, query));
     if mode == "auto" {
@@ -404,7 +511,7 @@ struct ToolOutcome {
 
 /// 自主模式工具白名单：只读/安全类操作，绝不打字、写文件、执行命令
 /// （mouse_move/mouse_click 放开——点视频、点播放是自主活动的基本动作，风险与已放开的 press_key 同级）
-const AUTO_SAFE_TOOLS: [&str; 19] = [
+const AUTO_SAFE_TOOLS: [&str; 26] = [
     "get_system_stats",
     "list_dir",
     "read_file",
@@ -424,6 +531,13 @@ const AUTO_SAFE_TOOLS: [&str; 19] = [
     "stop_activity",
     "standby_reply",
     "send_text",
+    "set_reminder",
+    "save_skill",
+    "run_skill",
+    "watch_url",
+    "unwatch_url",
+    "save_rule",
+    "remove_rule",
 ];
 
 /// 值守模式额外解锁的输入工具：主人明确授权代回复后才生效
@@ -650,6 +764,55 @@ fn execute_tool(app: &AppHandle, name: &str, args: &Value, max_mode: bool, mode:
                     Err(e) => json!({ "error": e }).to_string(),
                 }
             }
+        }
+        "set_reminder" => {
+            let text = args["text"].as_str().unwrap_or("");
+            let expr = args["time_expr"].as_str().unwrap_or("");
+            if text.trim().is_empty() || expr.trim().is_empty() {
+                json!({ "error": "缺少 text 或 time_expr" }).to_string()
+            } else {
+                crate::reminder::tool_add_reminder(app, text, expr)
+            }
+        }
+        "save_skill" => {
+            let name = args["name"].as_str().unwrap_or("");
+            let instruction = args["instruction"].as_str().unwrap_or("");
+            crate::skills::tool_save_skill(app, name, instruction)
+        }
+        "run_skill" => {
+            let name = args["name"].as_str().unwrap_or("");
+            if name.trim().is_empty() {
+                json!({ "error": "缺少 name" }).to_string()
+            } else {
+                crate::skills::tool_run_skill(app, name)
+            }
+        }
+        "watch_url" => {
+            let url = args["url"].as_str().unwrap_or("");
+            let note = args["note"].as_str().unwrap_or("");
+            if url.trim().is_empty() {
+                json!({ "error": "缺少 url" }).to_string()
+            } else {
+                crate::watcher::tool_watch_url(app, url, note)
+            }
+        }
+        "unwatch_url" => {
+            let url = args["url"].as_str().unwrap_or("");
+            if url.trim().is_empty() {
+                json!({ "error": "缺少 url" }).to_string()
+            } else {
+                crate::watcher::tool_unwatch_url(app, url)
+            }
+        }
+        "save_rule" => {
+            let match_app = args["match_app"].as_str().unwrap_or("");
+            let mute = args["mute_media"].as_bool().unwrap_or(false);
+            let silent = args["standby_silent"].as_bool().unwrap_or(false);
+            crate::rules::tool_save_rule(app, match_app, mute, silent)
+        }
+        "remove_rule" => {
+            let match_app = args["match_app"].as_str().unwrap_or("");
+            crate::rules::tool_remove_rule(app, match_app)
         }
         "look_screen" => match crate::pet::screen_base64() {
             Ok((url, w, h, sw, sh)) => {

@@ -299,6 +299,27 @@ pub fn phone_pull_file(
     Ok(dest.to_string_lossy().into_owned())
 }
 
+/// 推送本机文件到手机指定目录（adb push），返回手机上的完整路径
+#[tauri::command]
+pub fn phone_push_file(
+    app: AppHandle,
+    serial: String,
+    local: String,
+    remote_dir: String,
+) -> Result<String, String> {
+    let src = PathBuf::from(&local);
+    if !src.is_file() {
+        return Err("本地文件不存在".into());
+    }
+    let name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or("无法获取文件名")?;
+    let remote = format!("{}/{}", remote_dir.trim_end_matches('/'), name);
+    run_capture(&adb_exe(&app), &["-s", &serial, "push", &local, &remote])?;
+    Ok(remote)
+}
+
 #[tauri::command]
 pub fn phone_delete_remote(app: AppHandle, serial: String, remote: String) -> Result<String, String> {
     run_capture(
