@@ -375,7 +375,7 @@ fn enumerate_sessions(
 /// 主会话下标：用户点挂件钉住的 > 当前前台应用的 > 最近开播且在播的 > 任意第一个
 
 /// 有可见顶层窗口的应用进程名集合（用于判断应用是否已被用户真正关闭）
-fn visible_window_apps() -> HashSet<String> {
+pub fn visible_window_apps() -> HashSet<String> {
     use std::path::Path;
     use windows::core::{BOOL, PWSTR};
     use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};

@@ -9,9 +9,49 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter};
 
-/// 专用会议客户端进程名关键词（小写匹配）。钉钉/飞书这类常驻 IM 不算，
-/// 全程挂着会导致会议模式永远在线
+/// 专用会议客户端进程名（小写，**精确匹配 exe 名**，禁止子串匹配防止误伤）。
+/// 钉钉/飞书这类常驻 IM 不算，全程挂着会导致会议模式永远在线
 const MEETING_PROCS: [&str; 3] = ["wemeetapp", "zoom", "teams"];
+
+/// 进程名 → 展示名
+fn display_name(stem: &str) -> &'static str {
+    match stem {
+        "wemeetapp" => "腾讯会议",
+        "zoom" => "Zoom",
+        _ => "Teams",
+    }
+}
+
+/// 是否真的在会议中：会议客户端进程在跑（exe 名精确匹配）
+/// **且该进程有可见顶层窗口**——托盘常驻/后台服务不算（修复：没开会议也误触发）。
+/// 返回命中的进程名
+fn meeting_alive() -> Option<String> {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    let mut stems: Vec<String> = Vec::new();
+    for p in sys.processes().values() {
+        let n = p.name().to_string_lossy().to_lowercase();
+        let n = n.strip_suffix(".exe").unwrap_or(&n).to_string();
+        if MEETING_PROCS.contains(&n.as_str()) {
+            stems.push(n);
+            continue;
+        }
+        // 兜底：按 exe 路径的文件名精确匹配
+        if let Some(exe) = p.exe() {
+            if let Some(s) = exe.file_stem().and_then(|s| s.to_str()) {
+                let s = s.to_lowercase();
+                if MEETING_PROCS.contains(&s.as_str()) {
+                    stems.push(s);
+                }
+            }
+        }
+    }
+    if stems.is_empty() {
+        return None;
+    }
+    let visible = crate::media::visible_window_apps();
+    stems.iter().find(|s| visible.contains(*s)).cloned()
+}
 
 static MEETING_ENABLED: AtomicBool = AtomicBool::new(true);
 static MEETING_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -52,21 +92,6 @@ pub fn meeting_status() -> MeetingStatus {
 pub fn meeting_set_enabled(enabled: bool) -> bool {
     MEETING_ENABLED.store(enabled, Ordering::Relaxed);
     enabled
-}
-
-/// 是否有会议客户端进程在运行，返回命中的进程名关键词
-fn meeting_running() -> Option<String> {
-    let mut sys = sysinfo::System::new();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-    for p in sys.processes().values() {
-        let name = p.name().to_string_lossy().to_lowercase();
-        for kw in MEETING_PROCS {
-            if name.contains(kw) {
-                return Some(kw.to_string());
-            }
-        }
-    }
-    None
 }
 
 /// 采集一段系统声音（约 `secs` 秒）并编码为 16kHz 单声道 WAV
@@ -245,21 +270,32 @@ fn transcribe(app: &AppHandle, wav: &[u8]) -> Result<String, String> {
         .to_string())
 }
 
-/// 会议会话线程：分段采集 → 转写累积；进程消失即结束并生成纪要
+/// 会议会话线程：分段采集 → 转写累积；会议窗口消失（连续两次确认）即结束并生成纪要
 fn meeting_session(app: AppHandle, app_name: String) {
     MEETING_ACTIVE.store(true, Ordering::Relaxed);
     let transcript = Arc::new(Mutex::new(String::new()));
     *STATE.lock().unwrap() = Some((app_name.clone(), Arc::clone(&transcript)));
+    let label = display_name(&app_name);
 
     // 静音（记住原音量，结束时恢复）
     let saved_volume = crate::quick::get_volume().ok().map(|v| v.volume).unwrap_or(40);
     let _ = crate::quick::set_volume(0.0);
-    let _ = app.emit("meeting-start", &app_name);
+    let _ = app.emit("meeting-start", label);
     eprintln!("会议模式开始：{app_name}，已静音并开始记录");
 
-    while let Some(name) = meeting_running() {
-        if name != app_name {
-            break;
+    let mut end_misses = 0u32;
+    loop {
+        // 会议窗口消失连续两次（约 6 秒）才判定结束，避免窗口短暂闪烁
+        if let Some(name) = meeting_alive() {
+            if name != app_name {
+                break;
+            }
+            end_misses = 0;
+        } else {
+            end_misses += 1;
+            if end_misses >= 2 {
+                break;
+            }
         }
         match capture_segment(25) {
             Ok(wav) => match transcribe(&app, &wav) {
@@ -287,7 +323,7 @@ fn meeting_session(app: AppHandle, app_name: String) {
     let full = transcript.lock().unwrap().clone();
     *STATE.lock().unwrap() = None;
     MEETING_ACTIVE.store(false, Ordering::Relaxed);
-    let _ = app.emit("meeting-end", &app_name);
+    let _ = app.emit("meeting-end", label);
     eprintln!("会议模式结束：{app_name}，转写 {} 字", full.chars().count());
 
     // 生成纪要（转写太少就没有生成价值）
@@ -313,28 +349,42 @@ fn meeting_session(app: AppHandle, app_name: String) {
             let s = summary.trim().to_string();
             let _ = app.emit(
                 "meeting-summary",
-                serde_json::json!({ "app": app_name, "summary": if s.is_empty() { "会议结束了，但团子没能生成纪要，转写内容可能太杂啦。" } else { &s } }),
+                serde_json::json!({ "app": label, "summary": if s.is_empty() { "会议结束了，但团子没能生成纪要，转写内容可能太杂啦。" } else { &s } }),
             );
         }
         Err(e) => {
             let _ = app.emit(
                 "meeting-summary",
-                serde_json::json!({ "app": app_name, "summary": format!("会议纪要生成失败：{e}") }),
+                serde_json::json!({ "app": label, "summary": format!("会议纪要生成失败：{e}") }),
             );
         }
     }
 }
 
-/// 3 秒轮询会议进程：发现即开会话线程，会话中不再重复触发
+/// 3 秒轮询：会议客户端进程存在且有可见窗口、连续确认约 12 秒才进入会话，
+/// 防止后台常驻进程或瞬时误判触发（修复：没开会议也误启动会议模式）
 pub fn start_meeting_poller(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(3));
-        if !MEETING_ENABLED.load(Ordering::Relaxed) || MEETING_ACTIVE.load(Ordering::Relaxed) {
-            continue;
-        }
-        if let Some(name) = meeting_running() {
-            let handle = app.clone();
-            std::thread::spawn(move || meeting_session(handle, name));
+    std::thread::spawn(move || {
+        let mut confirm = 0u32;
+        loop {
+            std::thread::sleep(Duration::from_secs(3));
+            if !MEETING_ENABLED.load(Ordering::Relaxed) || MEETING_ACTIVE.load(Ordering::Relaxed) {
+                confirm = 0;
+                continue;
+            }
+            match meeting_alive() {
+                Some(_) => {
+                    confirm += 1;
+                    if confirm >= 4 {
+                        confirm = 0;
+                        if let Some(name) = meeting_alive() {
+                            let handle = app.clone();
+                            std::thread::spawn(move || meeting_session(handle, name));
+                        }
+                    }
+                }
+                None => confirm = 0,
+            }
         }
     });
 }
