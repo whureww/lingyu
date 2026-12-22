@@ -6,7 +6,7 @@
 
 **一枚常驻 Windows 桌面顶端的胶囊形工具岛**
 
-`Tauri 2` · `Rust` · `Vue 3` · `v0.0.5`
+`Tauri 2` · `Rust` · `Vue 3` · `v0.2.2`
 
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-blue)]()
@@ -68,15 +68,20 @@ npm run tauri dev
 npm run tauri build
 ```
 
-### 打安装包
+### 打 Windows x64 离线安装包
 
-```bash
-# 1. 构建 release（--no-bundle 跳过官方打包，用 Inno Setup 替代）
-npm run tauri build -- --no-bundle
+准备新版本时在项目根目录运行一次 `npm run version:next`，同步前端、Tauri、Rust、锁文件和 Inno Setup。补丁号和次版本号都可取 0 到 10，例如 0.2.9 → 0.2.10 → 0.3.0，0.10.10 → 1.0.0。重打同一版时直接执行以下命令。
 
-# 2. Inno Setup 7 编译安装脚本（含 WebView2 运行时自动检测安装）
-ISCC.exe installer/installer.iss
+```powershell
+npm run version:check
+node.exe node_modules/@tauri-apps/cli/tauri.js build --no-bundle --ci
+.\installer\prepare-webview2.ps1
+& 'C:\Program Files\Inno Setup 7\ISCC.exe' .\installer\installer.iss
 ```
+
+安装包生成在 `installer/output`。构建脚本从本机 WebView2 提取已签名的 x64 组件，也可以用 `-RuntimeDir` 指向解压后的微软 WebView2 固定版本目录。更新备用运行时时重新准备并打包。安装器会校验主程序版本，版本不一致会停止打包。
+
+安装时优先使用已有且文件完整的 WebView2 111 或更高版本。缺失、损坏或版本过低时，安装器从内置文件部署 `LingYu.WebView2` 到应用目录。专用副本只供灵屿使用，随灵屿安装包更新。安装和首次启动不需要下载运行时，天气、云端转写等联网功能仍需网络。
 
 ## 🧩 项目结构
 

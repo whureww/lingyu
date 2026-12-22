@@ -45,13 +45,11 @@ body,
 
 /* 全屏游戏模式：前台全屏时岛缩成半透明小圆点，内容隐藏，不挡游戏 */
 .island.tiny {
-  width: 40px;
-  height: 40px;
+  --dot-size: 40px;
+  width: var(--dot-size);
+  height: var(--dot-size);
   border-radius: 50%;
   opacity: 0.55;
-}
-.island.tiny .island-inner {
-  opacity: 0;
 }
 
 .island.expanded {

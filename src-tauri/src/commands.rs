@@ -12,6 +12,7 @@ pub fn set_island_mode(mode: &str) -> Result<(), String> {
     let m = match mode {
         "expanded" => 1u8,
         "widget" => 2,
+        "tiny" => crate::hotspot::TINY,
         _ => 0,
     };
     crate::hotspot::ISLAND_MODE.store(m, Ordering::Relaxed);

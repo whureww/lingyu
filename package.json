@@ -1,13 +1,15 @@
 {
   "name": "island",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "version:check": "node installer/version.mjs --check",
+    "version:next": "node installer/version.mjs --next"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.5",

@@ -608,7 +608,7 @@ watch(
           </p>
         </template>
 
-        <!-- 会议模式：检测到会议客户端自动静音+转写纪要 -->
+        <!-- 会议模式：确认入会后自动静音+转写纪要 -->
         <div class="pet-row pet-memory-head" @click="island.toggleMeeting()">
           <span class="pet-label">会议模式</span>
           <span class="pet-value muted">
@@ -624,7 +624,7 @@ watch(
             {{ island.meeting.enabled ? "关闭" : "开启" }}
           </button>
         </div>
-        <p class="pet-hint">开会时自动静音并记录转写，散会后团子自动整理纪要（腾讯会议 / Zoom / Teams）</p>
+        <p class="pet-hint">配置 API Key 后，连续 12 秒检测到会中窗口和默认播放设备上的会议音频时，自动静音并将系统声音送至云端转写。支持腾讯会议、Zoom 和 Teams。</p>
       </div>
     </div>
 

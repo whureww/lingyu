@@ -5,8 +5,9 @@ use tauri::{Emitter, Manager};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-/// 岛屿形态：0=收起 1=展开 2=卡片视图，由前端 set_island_mode 命令同步
+/// 岛屿形态：0=收起 1=展开 2=卡片视图 3=全屏圆点，由前端 set_island_mode 命令同步
 pub static ISLAND_MODE: AtomicU8 = AtomicU8::new(0);
+pub const TINY: u8 = 3;
 
 /// 副媒体挂件是否可见（compact 模式下岛体右侧），由前端 set_secondary_visible 命令同步
 pub static SEC_PENDANT_VISIBLE: AtomicU8 = AtomicU8::new(0);
@@ -15,10 +16,32 @@ pub static SEC_PENDANT_VISIBLE: AtomicU8 = AtomicU8::new(0);
 const PENDANT_EXTRA_W: f64 = 62.0;
 
 /// 各形态下岛体在窗口内的位置与尺寸（逻辑像素），与前端 CSS 保持一致
-const ISLAND_X: [f64; 3] = [130.0, 0.0, 90.0];
-const ISLAND_Y: [f64; 3] = [12.0, 12.0, 12.0];
 const ISLAND_W: [f64; 3] = [380.0, 640.0, 460.0];
 const ISLAND_H: [f64; 3] = [48.0, 400.0, 380.0];
+const DOT_RADIUS: f64 = 20.0;
+
+fn inside_island(mode: u8, x: f64, y: f64, pendant: bool) -> bool {
+    let dx = x - crate::MAIN_W / 2.0;
+    let dy = y - crate::TOP_MARGIN;
+    if mode == TINY {
+        return dx * dx + (dy - DOT_RADIUS).powi(2) <= DOT_RADIUS.powi(2);
+    }
+    let half = ISLAND_W[mode as usize] / 2.0;
+    let extra = if mode == 0 && pendant { PENDANT_EXTRA_W } else { 0.0 };
+    dx >= -half && dx <= half + extra && dy >= 0.0 && dy <= ISLAND_H[mode as usize]
+}
+
+#[test]
+fn tiny_hotspot_is_a_centered_circle_even_with_secondary_media() {
+    assert!(inside_island(TINY, 320.0, 32.0, true));
+    for (x, y) in [(300.0, 32.0), (340.0, 32.0), (320.0, 12.0), (320.0, 52.0)] {
+        assert!(inside_island(TINY, x, y, false));
+    }
+    for (x, y) in [(300.0, 12.0), (339.0, 51.0), (341.0, 32.0), (520.0, 32.0)] {
+        assert!(!inside_island(TINY, x, y, true));
+        assert!(inside_island(0, x, y, true));
+    }
+}
 
 /// 离开判定需要连续采样次数（50ms/次），防止边界抖动
 const LEAVE_STREAK: u32 = 3;
@@ -42,7 +65,7 @@ pub fn start_hotspot(app: tauri::AppHandle) {
 
         loop {
             std::thread::sleep(Duration::from_millis(50));
-            let mode = ISLAND_MODE.load(Ordering::Relaxed) as usize;
+            let mode = ISLAND_MODE.load(Ordering::Relaxed);
             let Ok(scale) = win.scale_factor() else {
                 continue;
             };
@@ -54,20 +77,14 @@ pub fn start_hotspot(app: tauri::AppHandle) {
                 continue;
             };
 
-            // 岛体在屏幕上的物理矩形（compact 模式且挂件可见时，向右扩展挂件热区）
-            let pendant_w =
-                if mode == 0 && SEC_PENDANT_VISIBLE.load(Ordering::Relaxed) == 1 {
-                    PENDANT_EXTRA_W * scale
-                } else {
-                    0.0
-                };
-            let ix = pos.x as f64 + ISLAND_X[mode] * scale;
-            let iy = pos.y as f64 + ISLAND_Y[mode] * scale;
-            let iw = ISLAND_W[mode] * scale + pendant_w;
-            let ih = ISLAND_H[mode] * scale;
             let cx = pt.x as f64;
             let cy = pt.y as f64;
-            let inside = cx >= ix && cx <= ix + iw && cy >= iy && cy <= iy + ih;
+            let inside = inside_island(
+                mode,
+                (cx - pos.x as f64) / scale,
+                (cy - pos.y as f64) / scale,
+                SEC_PENDANT_VISIBLE.load(Ordering::Relaxed) == 1,
+            );
 
             if inside {
                 outside_streak = 0;
@@ -78,7 +95,7 @@ pub fn start_hotspot(app: tauri::AppHandle) {
             } else {
                 if prev_inside {
                     outside_streak += 1;
-                    if outside_streak >= LEAVE_STREAK {
+                    if mode == TINY || outside_streak >= LEAVE_STREAK {
                         prev_inside = false;
                         let _ = app.emit("island-mouse-leave", ());
                     }

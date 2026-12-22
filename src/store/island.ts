@@ -156,23 +156,27 @@ let toastTimer: number | undefined;
 export const useIslandStore = defineStore("island", () => {
   // ---- 岛屿形态 ----
   const mode = ref<IslandMode>("compact");
+  const fullscreen = ref(false);
+  // 视觉形态与原生鼠标热区共用同一个状态，避免小圆点周围仍拦截游戏点击。
+  const displayMode = computed(() =>
+    fullscreen.value && mode.value === "compact" ? "tiny" : mode.value,
+  );
+  if (getCurrentWebviewWindow().label === "main") {
+    watch(displayMode, (mode) => void invoke("set_island_mode", { mode }), { immediate: true });
+  }
   const activeWidget = ref<string | null>(null);
   const widgets = WIDGETS;
   const pendingScreenshot = ref(false);
 
-  function applyMode(m: IslandMode) {
-    mode.value = m;
-    void invoke("set_island_mode", { mode: m });
-  }
   function expand() {
     activeWidget.value = null;
     window.clearTimeout(hoverTimer);
-    if (mode.value !== "expanded") applyMode("expanded");
+    mode.value = "expanded";
   }
   function collapse() {
     activeWidget.value = null;
     window.clearTimeout(hoverTimer);
-    if (mode.value !== "compact") applyMode("compact");
+    mode.value = "compact";
   }
   /** 鼠标移开延迟折叠，避免误触发（如拖动滑块时划出边界） */
   function scheduleHoverCollapse() {
@@ -185,12 +189,12 @@ export const useIslandStore = defineStore("island", () => {
   function openWidget(id: string) {
     activeWidget.value = id;
     window.clearTimeout(hoverTimer);
-    applyMode("widget");
+    mode.value = "widget";
   }
   function backToGrid() {
     activeWidget.value = null;
     window.clearTimeout(hoverTimer);
-    applyMode("expanded");
+    mode.value = "expanded";
   }
 
   // ---- 媒体 ----
@@ -381,8 +385,6 @@ export const useIslandStore = defineStore("island", () => {
   // ---- AI 主动搭话气泡 ----
   const aiBubble = ref<AiBubble | null>(null);
   let bubbleTimer: number | undefined;
-  // ---- 全屏游戏模式：前台窗口全屏时岛缩成小圆点，气泡/弹窗静默不遮挡 ----
-  const fullscreen = ref(false);
   function showAiBubble(bubble: AiBubble, ttlMs = 15000) {
     if (fullscreen.value) return; // 全屏免打扰：气泡不弹出（值守记录仍会留存）
     aiBubble.value = bubble;
@@ -1505,6 +1507,10 @@ export const useIslandStore = defineStore("island", () => {
   if (getCurrentWebviewWindow().label === "main") {
     void listen<boolean>("island-fullscreen", (e) => {
       fullscreen.value = e.payload;
+      if (e.payload) {
+        collapse();
+        dismissAiBubble();
+      }
     });
     // 锁屏 = 主人离开的准确信号：布防中直接进入值守（无需等 3 分钟空闲）
     // 解锁交给既有"判定主人回来"逻辑自动停手播简报
@@ -1561,12 +1567,17 @@ export const useIslandStore = defineStore("island", () => {
       meeting.active = true;
       meeting.app = e.payload;
       showAiBubble(
-        { kind: "update", text: `检测到「${e.payload}」会议，已静音并开始记录，结束后给你出纪要～` },
+        { kind: "update", text: `检测到「${e.payload}」会议，已开始记录，结束后给你出纪要～` },
         15000,
       );
     });
-    void listen<string>("meeting-end", () => {
+    void listen<{ cancelled: boolean }>("meeting-end", (e) => {
       meeting.active = false;
+      meeting.app = "";
+      if (e.payload.cancelled) {
+        showAiBubble({ kind: "rest", text: "会议记录已停止。" }, 3000);
+        return;
+      }
       showAiBubble({ kind: "rest", text: "会议结束啦，团子正在整理纪要，稍等一下…" }, 12000);
     });
     void listen<{ app: string; summary: string }>("meeting-summary", (e) => {
@@ -1621,7 +1632,7 @@ export const useIslandStore = defineStore("island", () => {
   }
   void loadRules();
 
-  // ---- 会议模式：检测到会议客户端自动静音+转写，结束生成纪要 ----
+  // ---- 会议模式：确认入会后自动静音+转写，结束生成纪要 ----
   const meeting = reactive({ enabled: true, active: false, app: "" });
   async function loadMeeting() {
     const st = await invoke<{
@@ -1719,6 +1730,7 @@ export const useIslandStore = defineStore("island", () => {
 
   return {
     mode,
+    displayMode,
     activeWidget,
     widgets,
     pendingScreenshot,

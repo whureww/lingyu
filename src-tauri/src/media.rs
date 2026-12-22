@@ -372,18 +372,11 @@ fn enumerate_sessions(
     entries
 }
 
-/// 主会话下标：用户点挂件钉住的 > 当前前台应用的 > 最近开播且在播的 > 任意第一个
-
-/// 有可见顶层窗口的应用进程名集合（用于判断应用是否已被用户真正关闭）
-pub fn visible_window_apps() -> HashSet<String> {
-    use std::path::Path;
-    use windows::core::{BOOL, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+/// 媒体和会议检测共用同一套顶层窗口可见性判断，保留窗口与进程的对应关系。
+pub(crate) fn visible_windows() -> Vec<(windows::Win32::Foundation::HWND, u32)> {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-    use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
     };
@@ -391,7 +384,7 @@ pub fn visible_window_apps() -> HashSet<String> {
     unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let ptr = lparam.0 as *mut Vec<HWND>;
         if !ptr.is_null() {
-            (*ptr).push(hwnd);
+            unsafe { (*ptr).push(hwnd) };
         }
         true.into()
     }
@@ -401,7 +394,7 @@ pub fn visible_window_apps() -> HashSet<String> {
         let _ = EnumWindows(Some(collect), LPARAM(&mut hwnds as *mut _ as isize));
     }
 
-    let mut out = HashSet::new();
+    let mut out = Vec::new();
     for hwnd in hwnds {
         unsafe {
             if !IsWindowVisible(hwnd).as_bool() {
@@ -423,9 +416,27 @@ pub fn visible_window_apps() -> HashSet<String> {
             }
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid == 0 {
-                continue;
+            if pid != 0 {
+                out.push((hwnd, pid));
             }
+        }
+    }
+    out
+}
+
+/// 有可见顶层窗口的应用进程名集合（用于判断应用是否已被用户真正关闭）
+fn visible_window_apps() -> HashSet<String> {
+    use std::path::Path;
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let mut out = HashSet::new();
+    for (_, pid) in visible_windows() {
+        unsafe {
             let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
                 continue;
             };

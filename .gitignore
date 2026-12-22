@@ -18,6 +18,7 @@ src-tauri/gen/schemas
 
 # 安装包输出与内置引导器
 installer/output
+installer/runtime/
 installer/*.exe
 !installer/MicrosoftEdgeWebview2Setup.exe
 

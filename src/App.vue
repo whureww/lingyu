@@ -451,15 +451,15 @@ onUnmounted(() => {
     </div>
     <div
       class="island"
-      :class="[island.mode, `anim-${island.animSpeed}`, { tiny: island.fullscreen && island.mode === 'compact' }]"
+      :class="[island.displayMode, `anim-${island.animSpeed}`]"
     >
     <div class="island-inner" @mousedown="onMouseDown" @click="onInnerClick">
-      <template v-if="island.mode === 'compact'">
+      <template v-if="island.displayMode === 'compact'">
         <MascotBadge />
         <!-- 提示条与主内容切换：先淡出旧内容再淡入新内容，避免瞬间跳变 -->
         <Transition name="slot" mode="out-in">
         <div
-          v-if="island.phone.toast && !island.fullscreen"
+          v-if="island.phone.toast"
           class="zone-compact compact-toast"
           @click.stop="island.dismissPhoneToast(); island.openWidget('phone')"
         >
@@ -469,7 +469,7 @@ onUnmounted(() => {
           </span>
         </div>
         <div
-          v-else-if="island.clipToast && !island.fullscreen"
+          v-else-if="island.clipToast"
           class="zone-compact compact-toast"
           @click.stop="onClipToastClick"
         >
@@ -605,7 +605,7 @@ onUnmounted(() => {
         </div>
       </template>
 
-      <template v-else>
+      <template v-else-if="island.mode === 'widget'">
         <div class="widget-view">
           <div class="widget-toolbar">
             <button class="toolbar-btn" @click.stop="island.backToGrid()">返回</button>
@@ -623,7 +623,7 @@ onUnmounted(() => {
     <!-- 副媒体圆形挂件：后台媒体封面（与岛体分离/融合的水滴过渡） -->
     <transition name="sec-liquid">
       <button
-        v-if="island.mode === 'compact' && island.secondaryMedia && island.secondaryMedia.title"
+        v-if="island.displayMode === 'compact' && island.secondaryMedia && island.secondaryMedia.title"
         :key="`${island.secondaryMedia.app}|${island.secondaryMedia.title}`"
         class="sec-media"
         :class="{ 'is-paused': !island.secondaryMedia.playing }"
