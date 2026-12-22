@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import "../styles/mascot.css";
 import { useIslandStore } from "../store/island";
 
+const props = defineProps<{ orb?: boolean }>();
 const island = useIslandStore();
 const root = ref<HTMLElement | null>(null);
 
@@ -16,6 +18,7 @@ const moodClass = computed(() => `mood-${island.mascotMood}`);
 
 // 节日彩蛋：换装 + 装饰
 const festival = computed(() => {
+  if (props.orb) return "";
   const d = new Date();
   const md = `${d.getMonth() + 1}-${d.getDate()}`;
   if (md === "12-25") return "xmas";
@@ -25,7 +28,7 @@ const festival = computed(() => {
 });
 
 const festivalClass = computed(() => (festival.value ? `fest-${festival.value}` : ""));
-const level = computed(() => island.growth.level);
+const level = computed(() => props.orb ? 1 : island.growth.level);
 
 // 升级小动画：levelUpTick 变化后播 3 秒 level-up 弹跳 + 星星爆闪
 const levelUp = ref(false);
@@ -33,6 +36,7 @@ let levelUpTimer: number | undefined;
 watch(
   () => island.levelUpTick,
   () => {
+    if (props.orb) return;
     levelUp.value = true;
     window.clearTimeout(levelUpTimer);
     levelUpTimer = window.setTimeout(() => {
@@ -60,114 +64,122 @@ function onMouseMove(e: MouseEvent) {
   pupilDy.value = (dy / dist) * 1.6 * k;
 }
 
-onMounted(() => window.addEventListener("mousemove", onMouseMove));
-onUnmounted(() => window.removeEventListener("mousemove", onMouseMove));
+const tricks = ["wave", "wink", "tilt", "nap", "pat", "peek"] as const;
+const action = ref<typeof tricks[number] | "">("");
+let nextTrick = 0;
+let timer: number | undefined;
+let rest: number | undefined;
+function act(trick: typeof tricks[number]) {
+  if (props.orb || matchMedia("(prefers-reduced-motion: reduce)").matches || island.animSpeed === "off" || state.value !== "idle" ||
+      !["idle", "dance"].includes(island.mascotMood) || levelUp.value) return;
+  window.clearTimeout(rest);
+  action.value = trick;
+  rest = window.setTimeout(() => action.value = "", trick === "nap" ? 3000 : 1600);
+}
+function cycle() {
+  if (!props.orb && !document.hidden && island.mascotMood === "idle" && !action.value) {
+    act(tricks[nextTrick++ % tricks.length]!);
+  }
+  timer = window.setTimeout(cycle, 8500 + Math.random() * 7500);
+}
+function resetEyes() { pupilDx.value = 0; pupilDy.value = 0; }
+watch([state, () => island.mascotMood], () => { action.value = ""; });
+onMounted(() => {
+  if (props.orb) return;
+  window.addEventListener("mousemove", onMouseMove);
+  document.addEventListener("mouseleave", resetEyes);
+  timer = window.setTimeout(cycle, 5400);
+});
+onUnmounted(() => {
+  window.clearTimeout(timer);
+  window.clearTimeout(rest);
+  window.removeEventListener("mousemove", onMouseMove);
+  document.removeEventListener("mouseleave", resetEyes);
+});
 </script>
 
 <template>
-  <div
+  <span
     ref="root"
     class="mascot"
-    :class="[state, moodClass, festivalClass, { 'level-up': levelUp }]"
-    title="AI 助手（点击对话，拖文件投喂）"
-    @click.stop="island.openWidget('ai')"
+    :class="orb ? ['orb-cat'] : [state, moodClass, festivalClass, 'act-' + action, { 'level-up': levelUp }]"
+    :title="orb ? undefined : 'AI 助手（点击对话，拖文件投喂）'"
+    :role="orb ? undefined : 'button'"
+    :tabindex="orb ? undefined : 0"
+    @mouseenter="act('wave')"
+    @keydown.enter.stop="!orb && island.openWidget('ai')"
+    @keydown.space.prevent.stop="!orb && island.openWidget('ai')"
+    @click="!orb && ($event.stopPropagation(), island.openWidget('ai'))"
   >
-    <svg class="face" viewBox="0 0 40 40">
+    <svg class="face" viewBox="0 0 100 100" aria-hidden="true">
       <defs>
-        <radialGradient id="mascot-body" cx="32%" cy="28%" r="85%">
-          <stop offset="0%" stop-color="#ffe1ec" />
-          <stop offset="55%" stop-color="#ffb3d0" />
-          <stop offset="100%" stop-color="#ff8fbe" />
+        <radialGradient id="dumpling-pink" cx=".33" cy=".22" r=".84">
+          <stop stop-color="#ffe6ea"/><stop offset=".62" stop-color="#ffb6d0"/><stop offset=".92" stop-color="#ee87a9"/><stop offset="1" stop-color="#bd647f"/>
         </radialGradient>
+        <linearGradient id="dumpling-cream" x2=".65" y2="1">
+          <stop stop-color="#fff"/><stop offset=".5" stop-color="#ffede4"/><stop offset="1" stop-color="#bba0ac"/>
+        </linearGradient>
+        <radialGradient id="dumpling-blue" cx=".25" cy=".18" r=".87">
+          <stop stop-color="#bcd3ff"/><stop offset=".67" stop-color="#8fa9fa"/><stop offset="1" stop-color="#6376cd"/>
+        </radialGradient>
+        <linearGradient id="dumpling-eye" x2=".22" y2="1">
+          <stop stop-color="#85432e"/><stop offset=".4" stop-color="#311521"/><stop offset="1" stop-color="#753431"/>
+        </linearGradient>
       </defs>
-      <!-- 猫耳 -->
-      <path class="ear" d="M8.8 14.5 Q4.5 3 15.5 6.8 Q11.5 9.5 8.8 14.5 Z" />
-      <path class="ear" d="M31.2 14.5 Q35.5 3 24.5 6.8 Q28.5 9.5 31.2 14.5 Z" />
-      <!-- 蝴蝶结（Lv.2） -->
-      <g v-if="level >= 2" class="acc-bow">
-        <path d="M3.5 8.5 Q1 6.5 1.8 10.2 Q1 13.5 3.5 11.5 Q5 10 3.5 8.5 Z" />
-        <path d="M3.5 8.5 Q6.5 5.5 8.2 9.2 Q6.5 13 3.5 11.5 Q2.5 10 3.5 8.5 Z" />
-        <circle cx="3.9" cy="10" r="1.4" />
-      </g>
-      <!-- 脸 -->
-      <circle class="head" cx="20" cy="22" r="16.5" />
-      <!-- 圆框眼镜（Lv.3） -->
-      <g v-if="level >= 3" class="acc-glasses">
-        <circle cx="13.5" cy="18" r="4.9" />
-        <circle cx="26.5" cy="18" r="4.9" />
-        <path d="M18.4 17.2 Q20 15.8 21.6 17.2" />
-      </g>
-      <!-- 腮红 -->
-      <ellipse class="blush" cx="9" cy="24.5" rx="2.6" ry="1.8" />
-      <ellipse class="blush" cx="31" cy="24.5" rx="2.6" ry="1.8" />
-      <!-- 睁眼（默认） -->
-      <g class="eyes" :style="{ transform: `translate(${pupilDx}px, ${pupilDy}px)` }">
-        <g class="eye">
-          <ellipse cx="13.5" cy="18" rx="3.1" ry="4" />
-          <circle class="shine" cx="14.6" cy="16.3" r="1.3" />
-          <circle class="shine small" cx="12.3" cy="20.1" r="0.7" />
+      <g class="d-head">
+        <path d="M11 49C10 -7 90 -7 89 49" fill="none" stroke="url(#dumpling-cream)" stroke-width="9"/>
+        <g v-for="side in [0,1]" :key="side" :transform="side ? 'translate(100 0) scale(-1 1)' : ''">
+          <g class="d-ear" :class="side ? 'right' : 'left'">
+            <path fill="url(#dumpling-pink)" d="M21 40Q24 1 38 18L47 29Z"/>
+            <path fill="#ff7897" d="M26 31Q29 13 35 22L39 26Z"/>
+          </g>
         </g>
-        <g class="eye">
-          <ellipse cx="26.5" cy="18" rx="3.1" ry="4" />
-          <circle class="shine" cx="27.6" cy="16.3" r="1.3" />
-          <circle class="shine small" cx="25.3" cy="20.1" r="0.7" />
+        <path d="M15 59C15 34 30 22 50 22S85 34 85 59Q85 84 50 84T15 59Z" fill="url(#dumpling-pink)"/>
+        <g v-for="i in [0,1]" :key="'cup'+i" :transform="i ? 'translate(100 0) scale(-1 1)' : ''">
+          <rect x="9" y="29" width="14" height="39" rx="7" fill="url(#dumpling-cream)"/>
+          <ellipse cx="10.5" cy="49" rx="8" ry="16" fill="url(#dumpling-blue)"/>
+          <path d="M9 39Q5 49 9 59" fill="none" stroke="#d4ecff" stroke-width="1.5" stroke-linecap="round" class="d-led"/>
+        </g>
+        <g v-for="(cx,i) of [35,65]" :key="cx">
+          <ellipse :cx="i ? 70 : 30" cy="55" rx="6" ry="4.3" fill="#ff8e92"/>
+          <path :transform="'translate('+(i ? 68 : 28)+' 55)'" d="M-1 1L1 -1M2 1L4 -1" stroke="#f56375" stroke-width="1.6" stroke-linecap="round"/>
+          <g :transform="'translate('+cx+' 45)'">
+            <g class="d-open" :class="i ? 'right' : 'left'">
+              <g :transform="'translate('+pupilDx+' '+pupilDy+')'">
+                <circle r="6.7" fill="url(#dumpling-eye)"/>
+                <circle cx="2" cy="-2.8" r="2.25" fill="white"/>
+                <ellipse cx="-3" cy="-2.4" rx="1.1" ry="2.1" fill="#ffd49f" transform="rotate(28)"/>
+              </g>
+            </g>
+            <path class="d-closed" :class="i ? 'right' : 'left'" d="M-5 1Q0 -6 5 1"/>
+          </g>
+        </g>
+        <path class="d-smile" d="M44.5 48Q47 52.5 50 48Q53 52.5 55.5 48"/>
+        <ellipse class="d-talk" cx="50" cy="51" rx="3.8" ry="4.3" fill="#843039" stroke="#551d1d" stroke-width="1.4"/>
+        <path class="d-sweat" fill="#58c9ff" stroke="white" d="M76 18Q66 32 76 32Q86 32 76 18"/>
+        <g v-if="level >= 3" class="acc-glasses" stroke-width="2"><circle cx="35" cy="45" r="9"/><circle cx="65" cy="45" r="9"/><path d="M44 45Q50 41 56 45"/></g>
+        <g v-if="level >= 2" class="acc-bow" transform="translate(16 2) scale(2.25)"><path d="M4 10Q-1 5 0 10Q-1 15 4 10Q9 15 8 10Q9 5 4 10"/><circle cx="4" cy="10" r="1.5"/></g>
+        <g v-if="level >= 4 && level < 6" class="acc-hat"><path d="M37 22Q50 1 63 22ZM34 22Q50 16 66 22L65 26Q50 21 35 26Z"/><circle cx="50" cy="12" r="2"/></g>
+        <g v-if="level >= 5" class="acc-star"><path d="M50 24L52 29L58 30L53 33L54 38L50 35L46 38L47 33L42 30L48 29Z"/></g>
+        <g v-if="level >= 6" class="acc-crown"><path d="M34 6L44 12L50 3L56 12L66 6L62 21H38Z"/></g>
+        <g v-if="festival==='xmas'" class="santa"><path d="M32 20Q58 -8 71 15Q53 9 62 21Z"/><rect x="30" y="18" width="35" height="6" rx="3"/><circle cx="70" cy="14" r="5"/></g>
+        <text v-if="!orb && island.mascotMood==='curious'" x="75" y="24" class="d-question">?</text>
+        <text v-if="action==='nap'" x="70" y="21" class="d-question">z</text>
+      </g>
+      <rect x="18" y="78" width="64" height="20" rx="10" fill="#151323" stroke="#534660" stroke-width="1.1"/>
+      <rect v-for="(c,i) of ['#53ebff','#65bbff','#bfb1ff','#dc96ff','#aa74ff']" :key="c"
+        class="d-meter" :x="39 + i*4.7" :y="83+Math.abs(2-i)*1.4" width="3.3" :height="10-Math.abs(2-i)*2.8" rx="1.65"
+        :fill="c" :style="{animationDelay: (-i*.13)+'s'}"/>
+      <g v-for="(x,i) in [37,63]" :key="'paw'+x" :transform="'translate('+x+' 73)'">
+        <g class="d-paw" :class="i ? 'right' : 'left'">
+          <ellipse rx="10" ry="8.7" fill="url(#dumpling-pink)"/>
+          <path d="M-4 3V6M0 3V6M4 3V6" stroke="#eb708b" stroke-linecap="round" stroke-width="1.7"/>
         </g>
       </g>
-      <!-- 眯眯眼（哈欠/庆祝/干饭） -->
-      <g class="eyes-happy">
-        <path d="M10.5 17.5 Q13.5 14.8 16.5 17.5" />
-        <path d="M23.5 17.5 Q26.5 14.8 29.5 17.5" />
-      </g>
-      <!-- 汗滴（着急） -->
-      <path
-        class="sweat"
-        d="M32.5 11.5 Q34 9 35.5 11.5 Q36.6 13.4 34 13.9 Q31.6 13.6 32.5 11.5 Z"
-      />
-      <!-- 好奇问号 -->
-      <text class="qmark" x="31" y="9">?</text>
-      <!-- 小黄帽（Lv.4） -->
-      <g v-if="level >= 4" class="acc-hat">
-        <path d="M8 11 Q20 0.5 32 11 Q20 6.5 8 11 Z" />
-        <path d="M8 11 Q20 6.5 32 11 L31 13.8 Q20 9.8 9 13.8 Z" />
-        <circle cx="20" cy="3.5" r="2.2" />
-      </g>
-      <!-- 小星星（Lv.5）：额头印记 -->
-      <g v-if="level >= 5" class="acc-star">
-        <path
-          d="M20 13.2 L21.1 16.2 L24.2 16.2 L21.7 18.1 L22.7 21.1 L20 19.3 L17.3 21.1 L18.3 18.1 L15.8 16.2 L18.9 16.2 Z"
-        />
-      </g>
-      <!-- 皇冠（Lv.6）：叠加在小黄帽上方 -->
-      <g v-if="level >= 6" class="acc-crown">
-        <path d="M11 2.2 L14.5 5.5 L17.5 1.5 L20 5 L22.5 1.5 L25.5 5.5 L29 2.2 L28.2 8 L11.8 8 Z" />
-        <circle cx="11" cy="2.2" r="1.3" />
-        <circle cx="20" cy="1.6" r="1.3" />
-        <circle cx="29" cy="2.2" r="1.3" />
-      </g>
-      <!-- 圣诞帽（12-25） -->
-      <g class="santa">
-        <path d="M9 11.5 Q20 -2 33 11 Q21 6.5 9 11.5 Z" />
-        <rect x="8" y="10.5" width="26" height="4.5" rx="2.2" />
-        <circle cx="33" cy="8.5" r="2.5" />
-      </g>
-      <!-- 待机：ω 猫嘴微笑 -->
-      <path class="mouth mouth-idle" d="M14.8 25.6 Q17.4 28.2 20 26.1 Q22.6 28.2 25.2 25.6" />
-      <!-- 聆听：张嘴说话 -->
-      <ellipse class="mouth mouth-listen" cx="20" cy="26.8" rx="2.8" ry="3.1" />
-      <!-- 思考：抿嘴小波浪 -->
-      <path class="mouth mouth-think" d="M14.8 26.6 Q17.2 24.7 19.6 26.6 Q22 28.5 24.4 26.6" />
-      <!-- 着急：小 o 嘴 -->
-      <circle class="mouth mouth-urgent" cx="20" cy="27" r="2.2" />
-      <!-- 哈欠：大张嘴 -->
-      <ellipse class="mouth mouth-yawn" cx="20" cy="27.5" rx="3.6" ry="4.2" />
-      <!-- 庆祝：咧嘴笑 -->
-      <path class="mouth mouth-happy" d="M13.8 25 Q20 31.5 26.2 25 Q20 28.4 13.8 25 Z" />
-      <!-- 干饭：咀嚼嘴 -->
-      <ellipse class="mouth mouth-eat" cx="20" cy="26.8" rx="3.2" ry="2.6" />
     </svg>
     <!-- 庆祝彩纸 / 新年常驻 -->
     <span
-      v-if="island.mascotMood === 'celebrate' || festival === 'newyear'"
+      v-if="!orb && (island.mascotMood === 'celebrate' || festival === 'newyear')"
       class="confetti"
     >
       <i /><i /><i /><i /><i /><i />
@@ -179,5 +191,5 @@ onUnmounted(() => window.removeEventListener("mousemove", onMouseMove));
     <span v-if="festival === 'xmas'" class="snow">
       <i /><i /><i /><i /><i /><i />
     </span>
-  </div>
+  </span>
 </template>

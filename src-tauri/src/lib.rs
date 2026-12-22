@@ -23,6 +23,7 @@ mod rules;
 mod session;
 mod skills;
 mod tray;
+mod updater;
 mod watcher;
 mod weather;
 mod window;
@@ -129,9 +130,9 @@ pub fn run() {
             commands::autostart_toggle,
             commands::toggle_island_visible,
             commands::quit_app,
-            commands::check_update,
-            commands::download_update,
-            commands::install_update,
+            updater::check_update,
+            updater::download_update,
+            updater::install_update,
             clipboard::get_clipboard_history,
             clipboard::copy_clipboard_text,
             monitor::get_monitor_stats,

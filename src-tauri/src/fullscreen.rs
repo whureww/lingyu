@@ -11,36 +11,41 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect, SM_CXSCREEN, SM_CYSCREEN,
+    GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, SM_CXSCREEN, SM_CYSCREEN,
 };
 
 /// 前台窗口是否为全屏（覆盖主屏 + 排除桌面）：无边框全屏窗口 rect 覆盖整屏，
 /// 普通最大化窗口只到工作区（不含任务栏）不会误判
-fn is_foreground_fullscreen() -> bool {
+fn fullscreen_target(previous: Option<HWND>) -> Option<HWND> {
     unsafe {
-        let fg = GetForegroundWindow();
-        if fg.is_invalid() {
-            return false;
+        let mut fg = GetForegroundWindow();
+        let mut pid = 0;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        // 点击岛时它会短暂成为前台窗口，继续确认原游戏是否仍在全屏。
+        if fg.is_invalid() || pid == std::process::id() {
+            fg = previous?;
+        }
+        if !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+            return None;
         }
         let mut r = RECT::default();
-        if GetWindowRect(fg, &mut r).is_err() {
-            return false;
-        }
+        GetWindowRect(fg, &mut r).ok()?;
         let w = GetSystemMetrics(SM_CXSCREEN);
         let h = GetSystemMetrics(SM_CYSCREEN);
         // 容差 4px：部分无边框窗口有 1~2px 负边距
         if (r.right - r.left) < w - 4 || (r.bottom - r.top) < h - 4 {
-            return false;
+            return None;
         }
         let mut buf = [0u16; 64];
         let n = GetClassNameW(fg, &mut buf);
         let cls = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
         if cls == "Progman" || cls == "WorkerW" {
-            return false; // 桌面
+            return None; // 桌面
         }
-        true
+        Some(fg)
     }
 }
 
@@ -52,7 +57,6 @@ pub fn foreground_app() -> Option<String> {
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_invalid() {
@@ -137,6 +141,7 @@ const IDLE_CUTOFF_MS: u64 = 3 * 60 * 1000;
 pub fn start_fullscreen_poller(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last_fs = false;
+        let mut target = None;
         let mut last_fg: Option<String> = None;
         let mut since = Instant::now();
         let mut usage = load_usage(&app);
@@ -152,7 +157,8 @@ pub fn start_fullscreen_poller(app: AppHandle) {
         loop {
             std::thread::sleep(Duration::from_secs(2));
             // 全屏状态变化才发事件
-            let now_fs = is_foreground_fullscreen();
+            target = fullscreen_target(target);
+            let now_fs = target.is_some();
             if now_fs != last_fs {
                 last_fs = now_fs;
                 let _ = app.emit("island-fullscreen", now_fs);

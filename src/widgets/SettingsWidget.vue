@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useIslandStore } from "../store/island";
 
 const island = useIslandStore();
@@ -35,50 +34,9 @@ const signedToday = computed(() => {
   return island.growth.lastSignDate === today;
 });
 
-// ---- 应用内更新：下载 → 安装（静默 + 自动重启新版） ----
-const dlState = ref<"idle" | "downloading" | "ready" | "error">("idle");
-const dlProgress = ref(0);
-const dlPath = ref("");
-const dlError = ref("");
-const dlInstalling = ref(false);
-let unlistenProgress: UnlistenFn | null = null;
-
-async function startDownload() {
-  if (!island.updateInfo) return;
-  dlState.value = "downloading";
-  dlProgress.value = 0;
-  try {
-    dlPath.value = await invoke<string>("download_update", {
-      version: island.updateInfo.version,
-    });
-    dlState.value = "ready";
-  } catch (e) {
-    dlError.value = String(e);
-    dlState.value = "error";
-  }
-}
-
-function startInstall() {
-  dlInstalling.value = true;
-  void invoke("install_update", { path: dlPath.value }).catch((e) => {
-    dlError.value = String(e);
-    dlInstalling.value = false;
-  });
-}
-
 onMounted(async () => {
-  unlistenProgress = await listen<{ percent: number }>(
-    "update-download-progress",
-    (e) => {
-      dlProgress.value = e.payload.percent;
-    },
-  );
   autostart.value = await invoke<boolean>("autostart_status");
-  version.value = await getVersion().catch(() => "0.1.0");
-});
-
-onUnmounted(() => {
-  unlistenProgress?.();
+  version.value = await getVersion().catch(() => "未知");
 });
 
 async function toggleAutostart() {
@@ -96,39 +54,31 @@ async function toggleAutostart() {
     </div>
 
     <div class="quick-row">
-      <span class="quick-label">检查更新</span>
-      <span class="update-value">
+      <span class="quick-label">官网更新</span>
+      <span class="update-value" aria-live="polite">
         <template v-if="island.updateInfo">
-          <template v-if="dlState === 'ready'">
-            <template v-if="dlInstalling">
-              <span class="dl-pct">正在安装，完成后将自动重启…</span>
-            </template>
-            <template v-else>
-              <button class="update-btn install" @click="startInstall">安装更新并重启</button>
-              <span v-if="dlError" class="update-hint dl-error">{{ dlError }}</span>
-            </template>
-          </template>
-          <template v-else-if="dlState === 'downloading'">
-            <span class="dl-progress">
-              <span class="dl-bar"><span class="dl-bar-fill" :style="{ width: dlProgress + '%' }" /></span>
-              <span class="dl-pct">下载中 {{ dlProgress }}%</span>
-            </span>
-          </template>
-          <template v-else>
-            <button class="update-btn install" @click="startDownload">
-              {{ dlState === "error" ? "重新下载" : `下载更新 v${island.updateInfo.version}` }}
-            </button>
-            <span v-if="dlState === 'error'" class="update-hint dl-error">{{ dlError }}</span>
-          </template>
+          <span v-if="island.updateStage === 'installing'" class="dl-pct">已启动安装，完成后自动重启…</span>
+          <button v-else-if="island.updateStage === 'ready'" class="update-btn install" @click="island.installStandard">
+            已校验 · 安装标准版并重启
+          </button>
+          <span v-else-if="island.updateStage === 'downloading'" class="dl-progress">
+            <span class="dl-bar"><span class="dl-bar-fill" :style="{ width: island.updateProgress + '%' }" /></span>
+            <span class="dl-pct">标准版 {{ island.updateProgress }}%</span>
+          </span>
+          <button v-else class="update-btn install" @click="island.downloadStandard">
+            下载标准版 v{{ island.updateInfo.version }} · {{ (island.updateInfo.size / 1048576).toFixed(1) }} MiB
+          </button>
         </template>
         <template v-else>
           <button class="update-btn" :disabled="island.updateChecking" @click="island.checkUpdate(false)">
             {{ island.updateChecking ? "检查中…" : "检查更新" }}
           </button>
-          <span v-if="island.updateMsg" class="update-hint">{{ island.updateMsg }}</span>
         </template>
       </span>
     </div>
+    <p v-if="island.updateMsg || island.updateInfo?.notes" class="growth-exp-hint update-detail" role="status">
+      {{ island.updateMsg || island.updateInfo?.notes }}
+    </p>
 
     <div class="settings-section">
       <span class="section-title">外观</span>

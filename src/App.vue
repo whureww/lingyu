@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -25,6 +25,37 @@ import LyricOverlay from "./LyricOverlay.vue";
 import { getCurrentWebviewWindow as currentWin } from "@tauri-apps/api/webviewWindow";
 
 const island = useIslandStore();
+const shell = ref<HTMLElement>();
+let morph: Animation | undefined;
+let morphId = 0;
+
+// 收起时宽度为 auto，先测量新旧布局，快速反向时从当前帧接续。
+watch(() => island.displayMode, async (to, from) => {
+  const el = shell.value;
+  if (!el) return;
+  const id = ++morphId;
+  const before = el.getBoundingClientRect();
+  const radius = getComputedStyle(el).borderTopLeftRadius;
+  morph?.cancel();
+  await nextTick();
+  if (id !== morphId || !el.isConnected || island.animSpeed === "off" ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const after = el.getBoundingClientRect();
+  const duration = island.animSpeed === "fast" ? 230 : island.animSpeed === "slow" ? 700 : 460;
+  const box = (width: number, height: number, r: string) => ({
+    width: width + "px", height: height + "px", minWidth: "0px", borderRadius: r,
+  });
+  const frames: Keyframe[] = [box(before.width, before.height, radius)];
+  if (to === "tiny" && before.width > 100) {
+    frames.push({ ...box(66, 42, "21px"), offset: 0.78 });
+  } else if (from === "tiny" && before.width < 66 && to === "expanded") {
+    frames.push({ ...box(192, 66, "32px"), offset: 0.23 });
+  }
+  frames.push(box(after.width, after.height, getComputedStyle(el).borderTopLeftRadius));
+  morph = el.animate(frames, { duration, easing: to === "tiny"
+    ? "cubic-bezier(.36,0,.17,1)" : "cubic-bezier(.2,.76,.2,1)" });
+}, { flush: "pre" });
+onUnmounted(() => { morphId++; morph?.cancel(); });
 
 // 桌面歌词窗口：只渲染歌词条
 const isLyricsWindow = currentWin().label === "lyrics";
@@ -450,11 +481,15 @@ onUnmounted(() => {
       <button class="ctx-item danger" @click="ctxQuit">退出程序</button>
     </div>
     <div
+      ref="shell"
       class="island"
       :class="[island.displayMode, `anim-${island.animSpeed}`]"
     >
     <div class="island-inner" @mousedown="onMouseDown" @click="onInnerClick">
-      <template v-if="island.displayMode === 'compact'">
+      <button v-if="island.displayMode === 'tiny'" class="game-orb" aria-label="展开灵屿" @click.stop="island.expand()">
+        <MascotBadge orb />
+      </button>
+      <template v-else-if="island.displayMode === 'compact'">
         <MascotBadge />
         <!-- 提示条与主内容切换：先淡出旧内容再淡入新内容，避免瞬间跳变 -->
         <Transition name="slot" mode="out-in">
@@ -570,8 +605,9 @@ onUnmounted(() => {
             :title="icon.name"
             @click="island.openWidget(icon.id)"
           >
-            <span class="icon-glyph" :style="{ background: icon.grad }">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="#ffffff">
+            <span class="icon-glyph" :style="{ background: icon.id === 'ai' ? 'transparent' : icon.grad }">
+              <img v-if="icon.id === 'ai'" src="../src-tauri/icons/128x128.png" class="ai-grid-logo" alt="" />
+              <svg v-else viewBox="0 0 24 24" width="20" height="20" fill="#ffffff">
                 <path :d="icon.path" />
               </svg>
             </span>

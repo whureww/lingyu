@@ -1,7 +1,6 @@
 import { computed, reactive, ref, watch } from "vue";
 import { defineStore } from "pinia";
 import { invoke } from "@tauri-apps/api/core";
-import { getVersion } from "@tauri-apps/api/app";
 import { emit as tauriEmit, listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
@@ -50,13 +49,12 @@ export interface AiBubble {
   payload?: string;
 }
 
-/** 检查更新结果（Rust 端 Gitee 主通道 / GitHub 备用通道） */
+/** 官网签名的 Windows 标准版更新信息 */
 export interface UpdateCheck {
   hasUpdate: boolean;
   version: string;
   notes: string;
-  url: string;
-  source: string;
+  size: number;
 }
 
 export interface WeatherInfo {
@@ -398,22 +396,63 @@ export const useIslandStore = defineStore("island", () => {
     aiBubble.value = null;
   }
 
-  // ---- 检查更新（Gitee 主通道 / GitHub 备用） ----
+  // ---- 检查更新（官网标准版） ----
   const updateInfo = ref<UpdateCheck | null>(null);
   const updateChecking = ref(false);
   const updateMsg = ref("");
+  // 下载状态留在主窗口，收起设置卡片后再打开仍可继续安装。
+  const updateStage = ref<"idle" | "downloading" | "ready" | "installing">("idle");
+  const updateProgress = ref(0);
+  if (getCurrentWebviewWindow().label === "main") {
+    void listen<{ percent: number }>("update-download-progress", e => {
+      if (updateStage.value === "downloading") updateProgress.value = e.payload.percent;
+    });
+  }
+
+  async function downloadStandard() {
+    const release = updateInfo.value;
+    if (!release || updateChecking.value || updateStage.value !== "idle") return;
+    updateProgress.value = 0;
+    updateMsg.value = "";
+    updateStage.value = "downloading";
+    try {
+      await invoke("download_update", { version: release.version });
+      updateProgress.value = 100;
+      updateStage.value = "ready";
+    } catch (error) {
+      updateMsg.value = String(error);
+      updateStage.value = "idle";
+      updateInfo.value = null;
+    }
+  }
+
+  async function installStandard() {
+    if (updateStage.value !== "ready" || !updateInfo.value) return;
+    updateStage.value = "installing";
+    updateMsg.value = "";
+    try {
+      await invoke("install_update", { version: updateInfo.value.version });
+      // 若用户关闭安装向导，允许再次手动启动。
+      window.setTimeout(() => {
+        if (updateStage.value === "installing") updateStage.value = "ready";
+      }, 15000);
+    } catch (error) {
+      updateStage.value = "idle";
+      updateInfo.value = null;
+      updateMsg.value = String(error);
+    }
+  }
 
   /**
    * 检查更新。silent=true 为启动静默检查：发现新版本时由 AI 助手气泡轻提醒；
    * silent=false 为设置页手动检查：结果写进 updateMsg 供界面展示
    */
   async function checkUpdate(silent = false) {
-    if (updateChecking.value) return;
+    if (updateChecking.value || updateStage.value !== "idle" || (silent && updateInfo.value)) return;
     updateChecking.value = true;
     updateMsg.value = "";
     try {
-      const current = await getVersion().catch(() => "0.0.0");
-      const result = await invoke<UpdateCheck>("check_update", { current });
+      const result = await invoke<UpdateCheck>("check_update");
       updateInfo.value = result.hasUpdate ? result : null;
       if (result.hasUpdate) {
         if (silent) {
@@ -427,7 +466,7 @@ export const useIslandStore = defineStore("island", () => {
           );
         }
       } else if (!silent) {
-        updateMsg.value = result.source === "none" ? "检查失败，稍后再试" : "已是最新版本";
+        updateMsg.value = "已是最新版本";
       }
     } catch (e) {
       if (!silent) updateMsg.value = `检查失败（${String(e)}）`;
@@ -1762,6 +1801,10 @@ export const useIslandStore = defineStore("island", () => {
     analyzeClipError,
     updateInfo,
     updateChecking,
+    updateStage,
+    updateProgress,
+    downloadStandard,
+    installStandard,
     updateMsg,
     checkUpdate,
     pomodoro,

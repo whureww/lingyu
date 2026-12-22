@@ -1,15 +1,21 @@
-﻿; 灵屿 x64 离线安装包。先运行 prepare-webview2.ps1，再编译此文件。
+﻿; 默认生成离线完整版。指定 /DStandard 生成标准版，两个版本共享 AppId。
 #ifndef InstallerDir
   #define InstallerDir AddBackslash(SourcePath)
 #endif
 #define MyAppName "灵屿"
 #define MyAppExe "lingyu.exe"
-#define MyAppVersion "0.2.2"
+#define MyAppVersion "0.2.3"
 #define MyAppId "{7A1C0B5E-4F2D-4E8A-9C63-12D5A8F0E9B1}"
 #define AppSource InstallerDir + "..\src-tauri\target\release\island.exe"
 #if !FileExists(AppSource) || GetFileProductVersionString(AppSource) != MyAppVersion
   #error "Build the matching Tauri release first."
 #endif
+#ifdef Standard
+#define Edition "标准版"
+#define Bootstrapper "MicrosoftEdgeWebview2Setup.exe"
+#define BootstrapperHash "32B9A5803BE0D338B20F3FAF9BD0932BEAD82320158C03D3807EDDCA081494B4"
+#else
+#define Edition "离线完整版"
 #if !FileExists(InstallerDir + "runtime\use-local")
   #error "Run installer\prepare-webview2.ps1 before packaging."
 #endif
@@ -20,23 +26,29 @@
 #if !FileExists(RuntimeDir + "msedgewebview2.exe") || !FileExists(RuntimeDir + "EBWebView\x64\EmbeddedBrowserWebView.dll")
   #error "Incomplete offline WebView2 payload."
 #endif
+#endif
 
 [Setup]
 AppId={{#MyAppId}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion} {#Edition}
 VersionInfoVersion={#MyAppVersion}.0
 VersionInfoProductVersion={#MyAppVersion}.0
-VersionInfoDescription=灵屿离线安装程序
+VersionInfoDescription=灵屿{#Edition}安装程序
 AppPublisher=xqsliy
 DefaultDirName={autopf}\LingYu
 DefaultGroupName={#MyAppName}
 UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExe}
 OutputDir={#InstallerDir}output
+#ifdef Standard
+OutputBaseFilename=LingYu-{#MyAppVersion}-standard-setup
+#else
 OutputBaseFilename=LingYu-{#MyAppVersion}-setup
+#endif
 SetupIconFile={#InstallerDir}..\src-tauri\icons\icon.ico
-Compression=lzma2/fast
+Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 MinVersion=10.0
@@ -56,10 +68,15 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Type: files; Name: "{app}\LingYu.WebView2\use-local"; Check: not NeedsLocalRuntime
 
 [Files]
+#ifdef Standard
+Source: "{#InstallerDir}{#Bootstrapper}"; Flags: dontcopy noencryption
+#endif
 Source: "{#AppSource}"; DestDir: "{app}"; DestName: "{#MyAppExe}"; Flags: ignoreversion
+#ifndef Standard
 Source: "{#RuntimeDir}*"; DestDir: "{app}\LingYu.WebView2"; Flags: ignoreversion recursesubdirs solidbreak; Check: NeedsLocalRuntime
 ; 在确认组件完整且权限就绪后才写入启用标记。
 Source: "{#InstallerDir}runtime\use-local"; DestDir: "{app}\LingYu.WebView2"; Flags: ignoreversion; Check: NeedsLocalRuntime; BeforeInstall: CheckLocalRuntime
+#endif
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
@@ -106,16 +123,18 @@ begin
   if Result then Log('WebView2 available: ' + Version);
 end;
 
-procedure InitializeWizard;
+function HasSystemRuntime: Boolean;
 begin
-  UseLocal := not (
+  Result :=
     HasWebView2(HKLM32, ExpandConstant('{commonpf32}')) or
     HasWebView2(HKLM64, ExpandConstant('{commonpf64}')) or
-    HasWebView2(HKCU, ExpandConstant('{localappdata}')));
-  if UseLocal then
-    Log('WebView2: installing offline app-local runtime {#RuntimeVersion}')
-  else
-    Log('WebView2: using existing runtime');
+    HasWebView2(HKCU, ExpandConstant('{localappdata}'));
+end;
+
+procedure InitializeWizard;
+begin
+  UseLocal := not HasSystemRuntime;
+  WizardForm.Caption := '灵屿 {#MyAppVersion} · {#Edition}安装';
 end;
 
 function NeedsLocalRuntime: Boolean;
@@ -123,6 +142,9 @@ begin
   Result := UseLocal;
 end;
 
+#ifdef Standard
+#include "standard-runtime.iss"
+#else
 procedure CheckLocalRuntime;
 var
   Dir: String;
@@ -143,3 +165,4 @@ begin
   end;
   Log('WebView2: verified offline files');
 end;
+#endif
